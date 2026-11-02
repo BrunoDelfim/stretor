@@ -4,10 +4,19 @@ import morgan from 'morgan'
 import dotenv from 'dotenv'
 
 import mediaRoutes from './routes/media.js'
-import { limparSessoesAntigas } from './services/sessoes.js'
+import { limparRaizTemporaria, limparSessoesAntigas } from './services/sessoes.js'
 import { logger } from './utils/logger.js'
 
 dotenv.config()
+
+/*
+ * A raiz de trabalho é limpa antes de qualquer sessão existir.
+ *
+ * Sessão vive em memória: o que está no disco agora só pode ser resíduo do
+ * processo anterior. Sem esta limpeza, cada restart deixava para trás os packs
+ * baixados pelo WebTorrent — eles se acumularam até o disco acabar (104 GB).
+ */
+limparRaizTemporaria()
 
 /*
  * Rede de segurança para falhas assíncronas de bibliotecas de terceiros.

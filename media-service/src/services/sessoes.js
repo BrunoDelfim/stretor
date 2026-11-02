@@ -49,6 +49,85 @@ import { pareceMidia } from '../utils/assinatura-midia.js'
  */
 const PORTA_TORRENT = Number(process.env.MEDIA_TORRENT_PORT) || 51413
 
+/**
+ * Raiz de trabalho do serviço.
+ *
+ * O WebTorrent grava o conteúdo em `<path>/<nome-do-torrent>`, e usar o `/tmp`
+ * cru espalhava packs de dezenas de gigabytes na raiz do container. Agravante:
+ * sessão vive em memória, então todo restart deixava o download para trás sem
+ * ninguém para reclamá-lo — o resíduo só aparecia quando o disco acabava (foram
+ * 104 GB). Tudo o que escrevemos agora mora sob esta raiz, e a limpeza de subida
+ * apaga ela inteira.
+ */
+const RAIZ_TEMPORARIA = path.join(os.tmpdir(), 'stretor')
+const DIRETORIO_SESSOES = path.join(RAIZ_TEMPORARIA, 'sessoes')
+const DIRETORIO_TORRENTS = path.join(RAIZ_TEMPORARIA, 'torrents')
+
+/**
+ * Diretórios de sondagem em andamento.
+ *
+ * A varredura de órfãos roda em paralelo com as buscas: sem este registro ela
+ * apagaria a pasta de um teste que ainda está lendo os primeiros bytes e a fonte
+ * seria reprovada por um erro de disco que não existe.
+ */
+const diretoriosDeTeste = new Set()
+
+/** Apaga um diretório de trabalho, se existir. */
+function apagarDiretorio(caminho) {
+  if (!caminho) return
+
+  diretoriosDeTeste.delete(caminho)
+
+  try {
+    fs.rmSync(caminho, { recursive: true, force: true })
+  } catch (erro) {
+    logger.warn(`[disco] falha ao apagar ${caminho}:`, erro.message)
+  }
+}
+
+/**
+ * Apaga um diretório depois de um instante.
+ *
+ * `cliente.remove(..., { destroyStore: true })` agenda a remoção dos arquivos e
+ * devolve na hora; varrer a pasta no mesmo tick encontraria os descritores ainda
+ * abertos e deixaria metade do conteúdo para trás.
+ */
+function apagarDiretorioDepois(caminho, atrasoMs = 1500) {
+  if (!caminho) return
+
+  setTimeout(() => apagarDiretorio(caminho), atrasoMs).unref?.()
+}
+
+/** Pasta exclusiva de uma sondagem, para o lixo não se misturar com o das sessões. */
+function diretorioDeTeste() {
+  const caminho = path.join(DIRETORIO_TORRENTS, `teste-${uuid()}`)
+
+  diretoriosDeTeste.add(caminho)
+
+  return caminho
+}
+
+/**
+ * Prepara a raiz de trabalho na subida do serviço.
+ *
+ * Nenhuma sessão sobrevive a um restart — elas vivem em memória —, então o que
+ * está no disco neste momento é lixo de um processo anterior. Apagar tudo aqui é
+ * seguro e é o que impede o acúmulo silencioso.
+ */
+export function limparRaizTemporaria() {
+  apagarDiretorio(RAIZ_TEMPORARIA)
+
+  for (const diretorio of [DIRETORIO_SESSOES, DIRETORIO_TORRENTS]) {
+    try {
+      fs.mkdirSync(diretorio, { recursive: true })
+    } catch (erro) {
+      logger.warn(`[disco] falha ao criar ${diretorio}:`, erro.message)
+    }
+  }
+
+  logger.info(`[disco] raiz de trabalho preparada em ${RAIZ_TEMPORARIA}`)
+}
+
 /*
  * O transporte uTP (utp-native) provoca segfault neste ambiente de container:
  * o processo morre com SIGSEGV sem chance de tratar o erro, derrubando todas
@@ -329,7 +408,7 @@ function erroDaFonte(motivo, mensagem) {
  */
 export function criarSessao({ magnet, filmeId, temporada = null, episodio = null }) {
   const id = uuid()
-  const diretorio = path.join(os.tmpdir(), `stretor-${id}`)
+  const diretorio = path.join(DIRETORIO_SESSOES, id)
 
   /*
    * Normalizamos aqui, e não na rota, para que o contrato aceite tanto número
@@ -351,6 +430,12 @@ export function criarSessao({ magnet, filmeId, temporada = null, episodio = null
     status: 'conectando',
     mensagem: 'Conectando à fonte...',
     diretorio,
+    /*
+     * Onde o WebTorrent grava o pack. Fica ao lado da sessão (e não no `/tmp`
+     * cru) para o encerramento apagar o download inteiro junto com os segmentos:
+     * o `destroyStore` sozinho não sobrevive a um restart no meio da limpeza.
+     */
+    diretorioTorrent: path.join(DIRETORIO_TORRENTS, id),
     torrent: null,
     comando: null,
     fluxo: null,
@@ -436,7 +521,7 @@ const ESPERA_REABERTURA_MS = 1000
  */
 export function criarSessaoDireta({ url, filmeId, temporada = null, episodio = null }) {
   const id = uuid()
-  const diretorio = path.join(os.tmpdir(), `stretor-${id}`)
+  const diretorio = path.join(DIRETORIO_SESSOES, id)
 
   const numeroTemporada = Number.parseInt(temporada, 10)
   const numeroEpisodio = Number.parseInt(episodio, 10)
@@ -1076,7 +1161,7 @@ function iniciarJanela(sessao, arquivo, posicao) {
  * @param {object} sessao
  */
 async function prepararSessao(sessao) {
-  const torrent = await adicionarTorrent(sessao.magnet)
+  const torrent = await adicionarTorrent(sessao.magnet, undefined, sessao.diretorioTorrent)
 
   /*
    * A sessão pode ter morrido enquanto o magnet conectava (o usuário desistiu
@@ -1894,7 +1979,11 @@ export function caminhoDoArquivo(torrent, arquivo) {
  * @param {number} timeoutMs prazo para os metadados, em ms
  * @returns {Promise<import('webtorrent').Torrent>}
  */
-async function adicionarTorrent(magnet, timeoutMs = TIMEOUT_METADADOS_MS) {
+async function adicionarTorrent(
+  magnet,
+  timeoutMs = TIMEOUT_METADADOS_MS,
+  diretorio = DIRETORIO_TORRENTS
+) {
   const existente = await cliente.get(magnet)
 
   if (existente) {
@@ -1911,7 +2000,7 @@ async function adicionarTorrent(magnet, timeoutMs = TIMEOUT_METADADOS_MS) {
    * modo `rarest` (ver `ESTRATEGIA_PEDACOS`).
    */
   return esperarMetadados(
-    cliente.add(magnet, { path: os.tmpdir(), strategy: ESTRATEGIA_PEDACOS }),
+    cliente.add(magnet, { path: diretorio, strategy: ESTRATEGIA_PEDACOS }),
     timeoutMs
   )
 }
@@ -2648,6 +2737,10 @@ export function obterSessao(id) {
     return null
   }
 
+  // O polling do player é o sinal de vida da sessão: é ele que adia a limpeza
+  // por inatividade enquanto o vídeo está aberto.
+  sessao.ultimaAtividade = Date.now()
+
   return {
     sessao_id: sessao.id,
     status: sessao.status,
@@ -2994,6 +3087,14 @@ function removerTorrent(sessao, torrent) {
   } catch (erro) {
     logger.warn(`[sessao ${sessao.id}] falha ao remover o torrent:`, erro.message)
   }
+
+  /*
+   * O `destroyStore` é a primeira tentativa, não a garantia: ele agenda a
+   * remoção e pode deixar arquivos para trás se o processo morrer no meio (foi
+   * assim que 104 GB de packs se acumularam no disco). A varredura explícita da
+   * pasta fecha a conta, com atraso para não competir com os descritores abertos.
+   */
+  apagarDiretorioDepois(sessao.diretorioTorrent)
 }
 
 /**
@@ -3020,6 +3121,10 @@ export function encerrarSessao(id) {
   if (sessao.torrent) {
     removerTorrent(sessao, sessao.torrent)
     sessao.torrent = null
+  } else {
+    // Sessão sem torrent registrado (morreu antes do `add` ou é fonte direta):
+    // ainda assim, nada do pack pode sobrar.
+    apagarDiretorioDepois(sessao.diretorioTorrent)
   }
 
   try {
@@ -3066,6 +3171,7 @@ export async function verificarFonte(magnet, esperaMs = 6000) {
 
   let torrent
   let jaEstavaNoCliente = false
+  let diretorioTeste = null
 
   try {
     const existente = await cliente.get(magnet)
@@ -3074,10 +3180,17 @@ export async function verificarFonte(magnet, esperaMs = 6000) {
       jaEstavaNoCliente = true
       torrent = existente
     } else {
-      torrent = cliente.add(magnet, { path: os.tmpdir() })
+      /*
+       * Pasta própria por sondagem: sem isso, cada fonte testada deixava o
+       * conteúdo em `/tmp` e o teste de malha — que só quer saber se há peers —
+       * contribuía para encher o disco.
+       */
+      diretorioTeste = diretorioDeTeste()
+      torrent = cliente.add(magnet, { path: diretorioTeste })
     }
   } catch (erro) {
     logger.warn('[verificar] falha ao conectar a fonte:', erro.message)
+    apagarDiretorioDepois(diretorioTeste)
 
     return { ok: false, peers: 0, seeds: 0, velocidade: 0 }
   }
@@ -3110,6 +3223,8 @@ export async function verificarFonte(magnet, esperaMs = 6000) {
     } catch (erro) {
       logger.warn('[verificar] falha ao remover o torrent de teste:', erro.message)
     }
+
+    apagarDiretorioDepois(diretorioTeste)
   }
 
   return resultado
@@ -3187,6 +3302,7 @@ async function provarTorrent(magnet, temporada, episodio, prazo, bytesMinimos) {
 
   let torrent
   let jaEstavaNoCliente = false
+  let diretorioTeste = null
 
   try {
     const existente = await cliente.get(magnet)
@@ -3195,10 +3311,14 @@ async function provarTorrent(magnet, temporada, episodio, prazo, bytesMinimos) {
       jaEstavaNoCliente = true
       torrent = existente.ready ? existente : await esperarMetadados(existente, prazoMetadados)
     } else {
-      torrent = await adicionarTorrent(magnet, prazoMetadados)
+      // A prova lê bytes de verdade: ela precisa de pasta própria para o
+      // download do teste não virar resíduo de vários gigabytes.
+      diretorioTeste = diretorioDeTeste()
+      torrent = await adicionarTorrent(magnet, prazoMetadados, diretorioTeste)
     }
   } catch (erro) {
     logger.warn('[provar] a fonte não entregou metadados:', erro.message)
+    apagarDiretorioDepois(diretorioTeste)
 
     return {
       ok: false,
@@ -3260,6 +3380,8 @@ async function provarTorrent(magnet, temporada, episodio, prazo, bytesMinimos) {
       } catch (erro) {
         logger.warn('[provar] falha ao remover o torrent de teste:', erro.message)
       }
+
+      apagarDiretorioDepois(diretorioTeste)
     }
   }
 }
@@ -3393,9 +3515,59 @@ export function limparSessoesAntigas(idadeMaximaMs = 3 * 60 * 60 * 1000) {
   const agora = Date.now()
 
   for (const [id, sessao] of sessoes) {
-    if (agora - sessao.criadaEm > idadeMaximaMs) {
+    /*
+     * A idade conta desde o último sinal de vida, não desde a criação: o player
+     * aberto consulta o status sem parar, e medir por `criadaEm` matava a sessão
+     * de um filme longo no meio da exibição.
+     */
+    const ultimaAtividade = sessao.ultimaAtividade ?? sessao.criadaEm
+
+    if (agora - ultimaAtividade > idadeMaximaMs) {
       logger.info(`[sessao ${id}] removida por inatividade`)
       encerrarSessao(id)
+    }
+  }
+
+  limparDiretoriosOrfaos()
+}
+
+/** Um diretório está mais velho que a idade dada? */
+function maisVelhoQue(caminho, idadeMs) {
+  try {
+    return Date.now() - fs.statSync(caminho).mtimeMs > idadeMs
+  } catch {
+    // Já não existe: não há o que preservar.
+    return true
+  }
+}
+
+/**
+ * Apaga sobras de sessões que já não existem.
+ *
+ * Segunda linha de defesa do disco: se o encerramento falhou (processo morto no
+ * meio, remoção parcial), o diretório fica sem dono e ninguém mais o reclamaria.
+ * As sondagens em andamento ficam de fora — uma pasta de teste só é considerada
+ * sobra depois de meia hora parada.
+ */
+function limparDiretoriosOrfaos() {
+  for (const raiz of [DIRETORIO_SESSOES, DIRETORIO_TORRENTS]) {
+    let entradas = []
+
+    try {
+      entradas = fs.readdirSync(raiz)
+    } catch {
+      continue
+    }
+
+    for (const nome of entradas) {
+      const caminho = path.join(raiz, nome)
+
+      if (sessoes.has(nome) || diretoriosDeTeste.has(caminho)) continue
+
+      if (nome.startsWith('teste-') && !maisVelhoQue(caminho, 30 * 60 * 1000)) continue
+
+      logger.info(`[disco] removendo sobra sem sessão: ${caminho}`)
+      apagarDiretorio(caminho)
     }
   }
 }
@@ -3422,6 +3594,7 @@ export function limparSessoesAntigas(idadeMaximaMs = 3 * 60 * 60 * 1000) {
 export async function inspecionarTorrent(magnet, esperaMs = TIMEOUT_METADADOS_MS) {
   let torrent
   let jaEstavaNoCliente = false
+  let diretorioTeste = null
 
   try {
     const existente = await cliente.get(magnet)
@@ -3430,10 +3603,14 @@ export async function inspecionarTorrent(magnet, esperaMs = TIMEOUT_METADADOS_MS
       jaEstavaNoCliente = true
       torrent = existente.ready ? existente : await esperarMetadados(existente, esperaMs)
     } else {
-      torrent = await esperarMetadados(cliente.add(magnet, { path: os.tmpdir() }), esperaMs)
+      // Só os metadados importam, mas o WebTorrent já começa a baixar ao
+      // adicionar: a pasta própria garante que esse resíduo não fique no disco.
+      diretorioTeste = diretorioDeTeste()
+      torrent = await esperarMetadados(cliente.add(magnet, { path: diretorioTeste }), esperaMs)
     }
   } catch (erro) {
     logger.warn('[inspecao] falha ao ler o metadado do pack:', erro.message)
+    apagarDiretorioDepois(diretorioTeste)
 
     return {
       ok: false,
@@ -3477,6 +3654,8 @@ export async function inspecionarTorrent(magnet, esperaMs = TIMEOUT_METADADOS_MS
     } catch (erro) {
       logger.warn('[inspecao] falha ao remover o torrent de teste:', erro.message)
     }
+
+    apagarDiretorioDepois(diretorioTeste)
   }
 
   return {

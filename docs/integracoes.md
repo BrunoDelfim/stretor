@@ -5501,6 +5501,25 @@ Ainda não implementado:
 - Suporte a APIs de legendas próprias (ex.: OpenSubtitles).
 - Rotinas para **extração de legendas diretamente dos arquivos de torrent**.
 
+## Armazenamento do media-service — nada de vídeo fica no disco
+
+O serviço não guarda filme: ele baixa pedaços, converte em HLS e apaga. A regra
+tem três camadas, em [`sessoes.js`](../media-service/src/services/sessoes.js):
+
+- **Raiz isolada.** Tudo o que o WebTorrent e o FFmpeg escrevem mora em
+  `/tmp/stretor/{sessoes,torrents}`. Cada sessão tem a sua pasta de segmentos e a
+  sua pasta de pack, e o encerramento remove as duas — o `destroyStore` do
+  WebTorrent é a primeira tentativa, não a garantia.
+- **Limpeza na subida.** Sessão vive em memória, então o disco do processo
+  anterior é lixo por definição: `limparRaizTemporaria()` apaga a raiz inteira
+  antes de aceitar a primeira requisição.
+- **Varredura periódica.** A cada 15 minutos, além de encerrar sessões inativas
+  (medidas pelo último `GET` de status, não pela criação), a rotina apaga
+  diretórios que não pertencem a nenhuma sessão viva.
+
+Sem as três, o resíduo de cada restart se acumulava em silêncio: foram 104 GB de
+packs em `/tmp` antes de o disco encher.
+
 ## Real-Debrid — roadmap
 
 Previsto nas regras do projeto, ainda não implementado:
