@@ -1338,6 +1338,42 @@ function fixarBordaAoPlayhead() {
 }
 
 /**
+ * Duração que a barra representa agora, em segundos.
+ *
+ * É o que resta do filme a partir do zero da timeline local — o mesmo número que
+ * o Plyr usa para converter o percentual do controle em tempo.
+ */
+function duracaoDaBarra() {
+  const exibida = duracaoExibida()
+
+  if (Number.isFinite(exibida) && exibida > 0) return exibida
+
+  const doPlayer = player?.duration
+
+  return Number.isFinite(doPlayer) && doPlayer > 0 ? doPlayer : 0
+}
+
+/**
+ * Converte o valor do controle de seek para segundos.
+ *
+ * O `<input>` do Plyr é percentual (`min=0 max=100 step=0.1`): o handler dele
+ * converte com `currentTime = valor / max * duração`. Ler o `value` como segundos
+ * — o que era feito antes — mandava toda busca para os primeiros 100 segundos do
+ * título, e era isso que fazia o vídeo "voltar ao início" ao clicar na barra.
+ */
+function tempoDoControle(entrada) {
+  const percentual = Number(entrada?.value)
+  const maximo = Number(entrada?.max) || 100
+  const duracao = duracaoDaBarra()
+
+  if (!Number.isFinite(percentual) || !duracao) return null
+
+  const fracao = Math.min(Math.max(percentual / maximo, 0), 1)
+
+  return fracao * duracao
+}
+
+/**
  * Liga o controle de seek ao player.
  *
  * A playlist `EVENT` faz o hls.js tratar o fluxo como transmissão ao vivo: o
@@ -1363,9 +1399,9 @@ function ligarControleDeSeek(midia) {
      * arrastando.
      */
     entradaSeek.addEventListener('input', () => {
-      const alvo = Number(entradaSeek.value)
+      const alvo = tempoDoControle(entradaSeek)
 
-      if (Number.isFinite(alvo)) {
+      if (alvo !== null) {
         alvoDeSeek = alvo
       }
     })
@@ -1380,7 +1416,11 @@ function ligarControleDeSeek(midia) {
       evento.preventDefault()
       evento.stopImmediatePropagation()
 
-      executarSeek(Number(entradaSeek.value))
+      const alvo = tempoDoControle(entradaSeek)
+
+      if (alvo !== null) {
+        executarSeek(alvo)
+      }
     })
   }
 
@@ -1460,7 +1500,7 @@ function alvoEstaEmBuffer(midia, alvo) {
 function executarSeek(alvo) {
   const midia = player?.media
 
-  if (!midia || !instanciaHls || !Number.isFinite(alvo)) return
+  if (!midia || !Number.isFinite(alvo)) return
 
   /*
    * A partir daqui o playhead é do usuário: a âncora do início não age mais.
@@ -1498,6 +1538,28 @@ function executarSeek(alvo) {
   }
 
   const fimConvertido = fimDoSeekable(midia)
+
+  // Pista para o painel: distingue "busca dentro do buffer" de "busca além do
+  // convertido", que são caminhos diferentes (mover o playhead x reposicionar).
+  anotarDiagnostico(
+    `busca: alvo=${alvo.toFixed(1)}s convertido=${fimConvertido.toFixed(1)}s ` +
+      `buffer=${alvoEstaEmBuffer(midia, alvo)}`
+  )
+
+  /*
+   * Caminho nativo (Safari, sem hls.js): não há carga a reposicionar nem
+   * `liveSyncPosition` a prender. Quem busca é o próprio elemento — e antes esta
+   * função saía na primeira linha, deixando o clique na barra sem efeito algum.
+   */
+  if (!instanciaHls) {
+    try {
+      midia.currentTime = alvo
+    } catch {
+      // Fora do intervalo buscável o elemento recusa; nada a fazer aqui.
+    }
+
+    return
+  }
 
   /*
    * Fora do buffer mas dentro do que já foi convertido: o trecho existe no
