@@ -298,6 +298,40 @@ andamento. O `hls.js` acompanha a playlist que cresce e pede cada novo segmento
 conforme o playhead avança — enquanto um trecho toca, o próximo é baixado e
 convertido, sem interrupção.
 
+### Linha do tempo: a do filme, não a da playlist
+
+Um reposicionamento no servidor reinicia a conversão no ponto pedido, e a playlist
+nova começa em zero ali. Para o hls.js isso é o certo; para quem assiste, não —
+o contador voltando a `00:00` no meio de um filme de duas horas é o tipo de coisa
+que faz o player parecer quebrado.
+
+O componente separa as duas réguas:
+
+- **tempo de filme** é o que o usuário vê e o que a barra representa. A duração
+  informada ao Plyr (`config.duration`) é sempre a total lida pelo ffprobe, mesmo
+  depois de um reposicionamento.
+- **tempo local** é a régua da playlist (0 = início do trecho convertido). É a
+  língua de `media.currentTime`, `buffered`, `seekable`, `liveSyncPosition` e
+  `alvoDeSeek`.
+
+A ponte é [`instalarLinhaDoTempoAbsoluta()`](../frontend/src/components/PlayerOverlay.vue:1400),
+que redefine o par `currentTime` do Plyr: a leitura soma `tempoBase` e a escrita
+subtrai. Como mostradores, barra, percentual e atalhos passam todos por essas duas
+propriedades, o player inteiro fala em tempo de filme — inclusive os atalhos de
+teclado e o clique na barra — sem que o stream saiba de nada. Quem traduz na hora
+da busca é
+[`executarSeek()`](../frontend/src/components/PlayerOverlay.vue:1563): ele recebe
+tempo de filme, converte para local para decidir entre mover o playhead, recarregar
+um trecho já convertido ou pedir ao servidor que reconverta.
+
+Dois detalhes que só aparecem com a barra absoluta:
+
+- Voltar para **antes** do início do trecho atual não tem solução local (aqueles
+  segmentos foram apagados no reposicionamento): a busca vira um novo pedido
+  remoto, com o tempo de filme escolhido.
+- O valor do `<input>` do Plyr é **percentual** (`min=0 max=100`), não segundos.
+  Lê-lo como segundos mandava toda busca para os primeiros 100 s do título.
+
 ### Escolha do motor de HLS
 
 A ordem dos testes importa. O código perguntava primeiro ao navegador se ele

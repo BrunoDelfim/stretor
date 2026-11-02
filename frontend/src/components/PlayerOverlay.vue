@@ -529,6 +529,14 @@ async function iniciarPlayer(url, minhaGeracao, fonte = null) {
   }
 
   /*
+   * Antes de qualquer coisa que leia tempo: a partir daqui o Plyr fala em tempo
+   * de filme. Mostradores, barra e atalhos passam todos por este par de
+   * propriedades, então instalar antes de montar o HLS evita um primeiro desenho
+   * com o contador em zero.
+   */
+  instalarLinhaDoTempoAbsoluta()
+
+  /*
    * A ordem importa: o hls.js vem PRIMEIRO.
    *
    * `canPlayType('application/vnd.apple.mpegurl')` devolve `"maybe"` no Chrome,
@@ -1150,20 +1158,17 @@ function vigiarFimDaReproducao(midia, minhaGeracao) {
  * `media.duration` quando ele existe. É a via suportada — bem mais estável do
  * que sobrescrever uma propriedade somente-leitura do `<video>`.
  *
+ * A duração é a do filme inteiro, **mesmo depois de um reposicionamento**: a
+ * playlist local pode cobrir só o que resta, mas a barra e o tempo que o usuário
+ * lê são os do filme. Quem traduz para a timeline local é `executarSeek()`.
+ *
  * Como o Plyr só redesenha os mostradores de tempo nos eventos
- * `durationchange loadeddata loadedmetadata`, disparamos um `durationchange`
- * logo depois de trocar o valor. Sem isso, o texto do tempo total continuaria
- * mostrando a duração antiga.
+ * `durationchange loadeddata loadedmetadata`, disparamos os dois logo depois de
+ * trocar o valor. Sem isso, o texto do tempo total continuaria mostrando a
+ * duração antiga.
  */
 function duracaoExibida() {
-  if (duracaoTotal.value == null) return null
-
-  /*
-   * Depois de um reposicionamento a playlist cobre só o que resta do filme, e é
-   * isso que a barra deve representar: exibir a duração cheia faria o cursor
-   * apontar para além do que existe na timeline local.
-   */
-  return Math.max(duracaoTotal.value - tempoBase, 0)
+  return duracaoTotal.value ?? null
 }
 
 function aplicarDuracaoReal() {
@@ -1177,6 +1182,11 @@ function aplicarDuracaoReal() {
   player.config.duration = duracao
 
   midia.dispatchEvent(new Event('durationchange'))
+  /*
+   * O `timeupdate` repinta o tempo atual com a nova régua. Sem ele, depois de um
+   * reposicionamento o mostrador continuaria com o valor da timeline anterior.
+   */
+  midia.dispatchEvent(new Event('timeupdate'))
 }
 
 /**
@@ -1338,39 +1348,92 @@ function fixarBordaAoPlayhead() {
 }
 
 /**
- * Duração que a barra representa agora, em segundos.
- *
- * É o que resta do filme a partir do zero da timeline local — o mesmo número que
- * o Plyr usa para converter o percentual do controle em tempo.
- */
-function duracaoDaBarra() {
-  const exibida = duracaoExibida()
-
-  if (Number.isFinite(exibida) && exibida > 0) return exibida
-
-  const doPlayer = player?.duration
-
-  return Number.isFinite(doPlayer) && doPlayer > 0 ? doPlayer : 0
-}
-
-/**
- * Converte o valor do controle de seek para segundos.
+ * Converte o valor do controle de seek para o tempo do filme, em segundos.
  *
  * O `<input>` do Plyr é percentual (`min=0 max=100 step=0.1`): o handler dele
- * converte com `currentTime = valor / max * duração`. Ler o `value` como segundos
- * — o que era feito antes — mandava toda busca para os primeiros 100 segundos do
- * título, e era isso que fazia o vídeo "voltar ao início" ao clicar na barra.
+ * converte com `valor / max * duração`. Ler o `value` como segundos — o que era
+ * feito antes — mandava toda busca para os primeiros 100 segundos do título, e
+ * era isso que fazia o vídeo "voltar ao início" ao clicar na barra.
+ *
+ * Devolve tempo **de filme** (0 até a duração total); quem traduz para a
+ * timeline local é `executarSeek()`.
  */
 function tempoDoControle(entrada) {
   const percentual = Number(entrada?.value)
   const maximo = Number(entrada?.max) || 100
-  const duracao = duracaoDaBarra()
+  const duracao = duracaoExibida()
 
   if (!Number.isFinite(percentual) || !duracao) return null
 
   const fracao = Math.min(Math.max(percentual / maximo, 0), 1)
 
   return fracao * duracao
+}
+
+/**
+ * O mesmo tempo, na régua da playlist atual (0 = início do trecho convertido).
+ *
+ * `alvoDeSeek` e tudo o que compara com `media.currentTime`, `buffered`,
+ * `seekable` e `liveSyncPosition` falam esta língua.
+ */
+function tempoLocalDoControle(entrada) {
+  const alvoFilme = tempoDoControle(entrada)
+
+  if (alvoFilme === null) return null
+
+  return Math.max(alvoFilme - tempoBase, 0)
+}
+
+/**
+ * Dá ao Plyr a linha do tempo do filme, e não a da playlist.
+ *
+ * Depois de um reposicionamento a playlist recomeça em zero naquele ponto. Para
+ * o hls.js e para o `<video>` isso é o correto; para o usuário, não: ele está em
+ * 40:12 de um filme, e ver o contador voltar a 00:00 é o tipo de coisa que faz o
+ * player parecer quebrado.
+ *
+ * O Plyr lê e escreve o tempo por estas duas propriedades, e todo o resto —
+ * mostradores, barra, percentual, atalhos — passa por elas. Somando o
+ * deslocamento na leitura e subtraindo na escrita, o player inteiro passa a
+ * falar em tempo de filme sem que o stream saiba de nada.
+ */
+function instalarLinhaDoTempoAbsoluta() {
+  const midia = player?.media
+
+  if (!player || !midia) return
+
+  Object.defineProperty(player, 'currentTime', {
+    configurable: true,
+    get: () => {
+      const tempo = Number(midia.currentTime)
+
+      return Number.isFinite(tempo) ? tempo + tempoBase : tempoBase
+    },
+    set: (valor) => {
+      const alvoFilme = Number(valor)
+
+      if (!Number.isFinite(alvoFilme)) return
+
+      /*
+       * Antes do início do trecho atual não há o que escrever no elemento: a
+       * playlist começa ali. Quem resolve é `executarSeek()`, pedindo ao servidor
+       * para reconverter a partir desse ponto — escrever 0 aqui só faria o vídeo
+       * piscar no começo do trecho antes da correção.
+       */
+      if (alvoFilme < tempoBase) return
+
+      const duracao = duracaoExibida() ?? Number.POSITIVE_INFINITY
+      const absoluto = Math.min(alvoFilme, duracao)
+
+      // Escrever no elemento é sempre em tempo local: é a régua da playlist.
+      try {
+        midia.currentTime = Math.max(absoluto - tempoBase, 0)
+      } catch {
+        // Fora do intervalo buscável o elemento recusa; a busca é tratada em
+        // `executarSeek()`, que sabe pedir o trecho ao servidor.
+      }
+    },
+  })
 }
 
 /**
@@ -1399,7 +1462,7 @@ function ligarControleDeSeek(midia) {
      * arrastando.
      */
     entradaSeek.addEventListener('input', () => {
-      const alvo = tempoDoControle(entradaSeek)
+      const alvo = tempoLocalDoControle(entradaSeek)
 
       if (alvo !== null) {
         alvoDeSeek = alvo
@@ -1497,16 +1560,34 @@ function alvoEstaEmBuffer(midia, alvo) {
  *   publica e o mecanismo de retomada (veja `Hls.Events.ERROR`) insiste até ele
  *   aparecer. É o que permite arrastar para frente de forma progressiva.
  */
-function executarSeek(alvo) {
+function executarSeek(alvoFilme) {
   const midia = player?.media
 
-  if (!midia || !Number.isFinite(alvo)) return
+  if (!midia || !Number.isFinite(alvoFilme)) return
+
+  /*
+   * A barra fala em tempo de filme; playlist, buffer e hls.js falam em tempo
+   * local. Daqui para baixo a decisão é toda local — só o pedido remoto volta ao
+   * tempo de filme, que é a régua que o servidor entende.
+   */
+  const alvo = Math.max(alvoFilme - tempoBase, 0)
 
   /*
    * A partir daqui o playhead é do usuário: a âncora do início não age mais.
    * Sem isso, o `FRAG_LOADED` do trecho buscado reancorava o filme em zero.
    */
   usuarioBuscou = true
+
+  /*
+   * Alvo antes do início desta timeline: o trecho que ele pede já não existe no
+   * servidor (o reposicionamento apagou os segmentos anteriores). Só uma nova
+   * conversão a partir dali resolve — nada de buffer ou `startLoad` alcança.
+   */
+  if (alvoFilme < tempoBase) {
+    buscarTrechoRemoto(alvoFilme).catch(() => {})
+
+    return
+  }
 
   /*
    * Alvo já em buffer: a busca é só mover o playhead.
@@ -1542,8 +1623,8 @@ function executarSeek(alvo) {
   // Pista para o painel: distingue "busca dentro do buffer" de "busca além do
   // convertido", que são caminhos diferentes (mover o playhead x reposicionar).
   anotarDiagnostico(
-    `busca: alvo=${alvo.toFixed(1)}s convertido=${fimConvertido.toFixed(1)}s ` +
-      `buffer=${alvoEstaEmBuffer(midia, alvo)}`
+    `busca: alvo=${alvoFilme.toFixed(1)}s local=${alvo.toFixed(1)}s ` +
+      `convertido=${fimConvertido.toFixed(1)}s buffer=${alvoEstaEmBuffer(midia, alvo)}`
   )
 
   /*
@@ -1581,7 +1662,7 @@ function executarSeek(alvo) {
    * ponto. O alvo da barra está na timeline local, então somamos o deslocamento
    * para pedir ao servidor o tempo de filme correspondente.
    */
-  buscarTrechoRemoto(tempoBase + alvo).catch(() => {})
+  buscarTrechoRemoto(alvoFilme).catch(() => {})
 }
 
 /**
