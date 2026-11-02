@@ -3139,6 +3139,54 @@ export function encerrarSessao(id) {
 }
 
 /**
+ * Descarta o download da sessão, mantendo a reprodução de pé.
+ *
+ * Chamado quando o título chega ao fim: os segmentos já convertidos continuam
+ * servindo a playlist, e o pack — que é o que ocupa gigabytes — vai embora sem
+ * esperar o usuário fechar o player. A sessão continua viva até o `DELETE`, que
+ * apaga também os segmentos.
+ *
+ * A conversão é parada antes: sem o torrent, o FFmpeg ficaria lendo um fluxo
+ * morto e marcaria a sessão como erro justamente no fim do filme.
+ *
+ * @param {string} id
+ */
+export function liberarDownload(id) {
+  const sessao = sessoes.get(id)
+
+  if (!sessao) {
+    return null
+  }
+
+  pararConversao(sessao)
+
+  if (sessao.torrent) {
+    removerTorrent(sessao, sessao.torrent)
+    sessao.torrent = null
+  } else {
+    apagarDiretorioDepois(sessao.diretorioTorrent)
+  }
+
+  sessao.download = { baixado: 0, velocidade: 0, peers: 0 }
+  sessao.liberado = true
+
+  /*
+   * A playlist publicada continua válida; o que acabou foi a conversão. Sem
+   * isto o status descreveria uma conversão que já não existe ("Convertendo o
+   * vídeo..." até a sessão morrer).
+   */
+  if (sessao.playlist && fs.existsSync(sessao.playlist)) {
+    sessao.status = 'pronto'
+    sessao.mensagem = 'Pronto para reproduzir'
+    sessao.progresso = null
+  }
+
+  logger.info(`[sessao ${id}] download liberado (título assistido)`)
+
+  return { sessao_id: id, status: sessao.status, liberado: true }
+}
+
+/**
  * Testa uma fonte sem criar sessão: conecta o magnet e mede a malha.
  *
  * O backend usa isto para descartar fontes sem peers antes de oferecê-las ao
@@ -3511,7 +3559,16 @@ async function provarUrl(url, prazo, bytesMinimos) {
  * Remove sessões antigas que ficaram para trás (player fechado sem aviso).
  * Roda periodicamente para não acumular torrents e processos FFmpeg órfãos.
  */
-export function limparSessoesAntigas(idadeMaximaMs = 3 * 60 * 60 * 1000) {
+/**
+ * Remove sessões antigas que ficaram para trás (player fechado sem aviso).
+ *
+ * A janela é curta porque o player aberto se anuncia: o overlay consulta o
+ * status a cada poucos segundos no preparo e, já tocando, manda um pulso a cada
+ * cinco minutos. Vinte minutos de silêncio é aba fechada, celular dormindo ou
+ * rede caída — não alguém assistindo. Antes a espera era de três horas, e o pack
+ * baixado ficava ocupando o disco todo esse tempo sem ninguém para reclamá-lo.
+ */
+export function limparSessoesAntigas(idadeMaximaMs = 20 * 60 * 1000) {
   const agora = Date.now()
 
   for (const [id, sessao] of sessoes) {

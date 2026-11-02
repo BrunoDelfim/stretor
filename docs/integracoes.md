@@ -5501,24 +5501,41 @@ Ainda não implementado:
 - Suporte a APIs de legendas próprias (ex.: OpenSubtitles).
 - Rotinas para **extração de legendas diretamente dos arquivos de torrent**.
 
-## Armazenamento do media-service — nada de vídeo fica no disco
+## Armazenamento do media-service — link sim, vídeo não
 
-O serviço não guarda filme: ele baixa pedaços, converte em HLS e apaga. A regra
-tem três camadas, em [`sessoes.js`](../media-service/src/services/sessoes.js):
+O sistema **guarda o link, nunca o vídeo**. O que fica no banco é a fonte
+(`magnet` ou URL) que tocou, com os metadados do arquivo — é isso que faz a
+próxima abertura começar na fonte certa ([`FontesReproduzidas`](../backend/app/Services/FontesReproduzidas.php)).
+O vídeo em si é baixado só durante a exibição e apagado em seguida.
+
+O ciclo de vida do download tem cinco fechaduras, em
+[`sessoes.js`](../media-service/src/services/sessoes.js):
 
 - **Raiz isolada.** Tudo o que o WebTorrent e o FFmpeg escrevem mora em
   `/tmp/stretor/{sessoes,torrents}`. Cada sessão tem a sua pasta de segmentos e a
   sua pasta de pack, e o encerramento remove as duas — o `destroyStore` do
   WebTorrent é a primeira tentativa, não a garantia.
-- **Limpeza na subida.** Sessão vive em memória, então o disco do processo
-  anterior é lixo por definição: `limparRaizTemporaria()` apaga a raiz inteira
-  antes de aceitar a primeira requisição.
-- **Varredura periódica.** A cada 15 minutos, além de encerrar sessões inativas
-  (medidas pelo último `GET` de status, não pela criação), a rotina apaga
-  diretórios que não pertencem a nenhuma sessão viva.
+- **Título assistido (99%).** O player avisa e o servidor apaga o pack na hora
+  (`POST /api/media/sessao/{id}/liberar`). A sessão e os segmentos ficam, então um
+  replay do que já foi convertido continua funcionando.
+- **Saiu do filme.** Fechar o player, trocar de episódio ou tentar outra fonte
+  encerra a sessão (`DELETE`), e com ela vão pack, segmentos e FFmpeg.
+- **Aba abandonada.** Depois de `pronto` o player manda um pulso a cada 5 min;
+  silêncio por 20 min significa que ninguém está assistindo, e a varredura
+  encerra a sessão. Também apaga diretórios que não pertencem a sessão viva.
+- **Restart.** Sessão vive em memória, então o disco do processo anterior é lixo
+  por definição: `limparRaizTemporaria()` apaga a raiz antes da primeira
+  requisição.
 
-Sem as três, o resíduo de cada restart se acumulava em silêncio: foram 104 GB de
+Sem isso o resíduo de cada restart se acumulava em silêncio: foram 104 GB de
 packs em `/tmp` antes de o disco encher.
+
+**Por que o download não acontece no PC do cliente.** Seria o ideal em teoria,
+mas o navegador só toca o que ele sabe decodificar: MKV, HEVC, AC3 e boa parte
+dos packs simplesmente não abrem, e não há transcodificação no cliente. É o
+media-service quem converte para HLS e entrega segmentos compatíveis — por isso
+o download passa por ele. O que dá para garantir no cliente é o que já é
+garantido: nada fica depois que o usuário sai.
 
 ## Real-Debrid — roadmap
 

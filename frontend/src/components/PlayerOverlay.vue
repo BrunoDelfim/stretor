@@ -13,6 +13,8 @@ import {
   ESTAGNACAO_FONTE_MS,
   FIM_REPRODUZIDO,
   INTERVALO_STATUS_SESSAO_MS,
+  INTERVALO_HEARTBEAT_MS,
+  LIMIAR_LIBERAR_DOWNLOAD,
   MAX_RODADAS_DE_BUSCA,
   TENTATIVAS_FONTE_REDE,
   TIMEOUT_DIRETO_MS,
@@ -317,6 +319,8 @@ let timerPlay = null
  */
 async function limparSessao() {
   cancelado = true
+
+  pararHeartbeat()
 
   if (timerStatus) {
     clearTimeout(timerStatus)
@@ -1071,23 +1075,48 @@ async function iniciarPlayer(url, minhaGeracao, fonte = null) {
  *
  * O aviso sai uma única vez por montagem e é de fogo-e-esquece: o histórico é um
  * ganho da próxima abertura, não uma condição para assistir a esta.
+ *
+ * A mesma vigia fecha a conta do disco: ao cruzar `LIMIAR_LIBERAR_DOWNLOAD` o
+ * download é descartado no servidor. O título já acabou, e o pack não pode
+ * esperar o usuário lembrar de fechar o player para sair do disco.
  */
 function vigiarFimDaReproducao(midia, minhaGeracao) {
   let avisado = false
+  let liberado = false
 
   const conferir = () => {
-    if (avisado || cancelado || minhaGeracao !== geracao) return
+    if (cancelado || minhaGeracao !== geracao) return
 
     const total = duracaoTotal.value
-    const reproducao = fonteEmReproducao
 
-    // Sem duração lida pelo ffprobe não há como medir o quanto passou; sem o par
-    // fonte/título não há o que relatar.
-    if (!reproducao || !total || total <= 0) return
+    // Sem duração lida pelo ffprobe não há como medir o quanto passou.
+    if (!total || total <= 0) return
 
     const assistido = (tempoBase + (midia.currentTime || 0)) / total
 
-    if (assistido < FIM_REPRODUZIDO) return
+    /*
+     * Título assistido: o pack pode ir embora agora. O que já foi convertido
+     * continua servindo a playlist para um replay, e o encerramento completo
+     * acontece quando o usuário fechar o player. A fração é mais exigente que a
+     * do relato de propósito — apagar o download a 95% arriscaria os minutos
+     * finais de quem volta para ver o desfecho.
+     */
+    if (!liberado && assistido >= LIMIAR_LIBERAR_DOWNLOAD) {
+      liberado = true
+
+      if (sessaoId) {
+        streamingService.liberarDownload(sessaoId).catch(() => {
+          // O ganho é de disco; falhar aqui não afeta o que está tocando.
+        })
+      }
+    }
+
+    if (avisado || assistido < FIM_REPRODUZIDO) return
+
+    const reproducao = fonteEmReproducao
+
+    // Sem o par fonte/título não há o que relatar.
+    if (!reproducao) return
 
     avisado = true
 
@@ -2251,6 +2280,35 @@ async function limparSessaoAtual() {
 }
 
 /** Inicia o fluxo completo: busca as fontes e percorre até uma conectar. */
+/*
+ * Pulso de vida da sessão enquanto o vídeo toca.
+ *
+ * Depois de `pronto`, o overlay deixa de consultar o status: sem este pulso o
+ * media-service não distingue "assistindo" de "aba abandonada", e o pack ficaria
+ * no disco até a varredura. Cinco minutos é barato e mantém a janela de
+ * inatividade curta o bastante para o download não sobreviver ao usuário.
+ */
+let timerHeartbeat = null
+
+function iniciarHeartbeat() {
+  pararHeartbeat()
+
+  timerHeartbeat = setInterval(() => {
+    if (!sessaoId) return
+
+    streamingService.statusSessao(sessaoId).catch(() => {
+      // Falha pontual não interessa: o próximo pulso tenta de novo.
+    })
+  }, INTERVALO_HEARTBEAT_MS)
+}
+
+function pararHeartbeat() {
+  if (timerHeartbeat) {
+    clearInterval(timerHeartbeat)
+    timerHeartbeat = null
+  }
+}
+
 /**
  * Envia o desfecho da reprodução para o backend.
  *
@@ -2284,6 +2342,10 @@ async function registrarProvaDePlayback(ok) {
  */
 watch(estado, (novo) => {
   if (novo === 'erro') registrarProvaDePlayback(false)
+
+  // Tocando, a sessão precisa se anunciar para não ser varrida como abandonada.
+  if (novo === 'reproduzindo') iniciarHeartbeat()
+  else pararHeartbeat()
 })
 
 async function iniciar() {

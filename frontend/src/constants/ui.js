@@ -157,3 +157,21 @@ export const TIMEOUT_PLYR_READY_MS = 8000
  * relato depender de um trecho que costuma ser cortado no fim do arquivo.
  */
 export const FIM_REPRODUZIDO = 0.95
+
+/**
+ * Fração a partir da qual o download pode ser descartado, em fração de 0 a 1.
+ *
+ * Mais exigente que `FIM_REPRODUZIDO` de propósito: aqui o pack é apagado, e um
+ * replay dos últimos minutos precisaria de dados que já não existem. A 99% o
+ * filme acabou — o que sobra são créditos.
+ */
+export const LIMIAR_LIBERAR_DOWNLOAD = 0.99
+
+/**
+ * Intervalo do pulso de vida da sessão enquanto o vídeo toca, em ms.
+ *
+ * Depois de `pronto` o overlay deixa de consultar o status. Sem este pulso, o
+ * media-service não teria como diferenciar "assistindo" de "aba abandonada" e
+ * o pack ficaria no disco até a varredura de inatividade.
+ */
+export const INTERVALO_HEARTBEAT_MS = 5 * 60 * 1000

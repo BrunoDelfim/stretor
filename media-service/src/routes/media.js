@@ -16,6 +16,7 @@ import {
   provarFonte,
   inspecionarTorrent,
   reposicionarSessao,
+  liberarDownload,
 } from '../services/sessoes.js'
 import { logger } from '../utils/logger.js'
 
@@ -306,6 +307,23 @@ router.post('/sessao/:id/seek', (req, res, next) => {
   } catch (err) {
     next(err)
   }
+})
+
+/**
+ * Libera o download de uma sessão já assistida.
+ *
+ * O player avisa quando o título chega ao fim. O pack (o que ocupa gigabytes)
+ * é apagado na hora; a sessão e os segmentos ficam, para um replay do que já foi
+ * convertido. Fechar o player continua encerrando tudo.
+ */
+router.post('/sessao/:id/liberar', (req, res) => {
+  const resultado = liberarDownload(req.params.id)
+
+  if (!resultado) {
+    return res.status(404).json({ error: 'Sessão não encontrada.' })
+  }
+
+  res.json(resultado)
 })
 
 /** Encerra a sessão e libera o torrent e o processo de conversão. */

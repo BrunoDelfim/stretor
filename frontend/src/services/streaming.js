@@ -190,6 +190,16 @@ export const streamingService = {
     return data
   },
 
+  /**
+   * Descarta o pack já assistido, mantendo a sessão de pé.
+   *
+   * Chamado quando o título chega ao fim: o download — a parte que ocupa
+   * gigabytes — sai do disco na hora, sem esperar o usuário fechar o player.
+   */
+  async liberarDownload(sessaoId) {
+    await clienteMedia().post(`${BASE_SESSAO}/${sessaoId}/liberar`)
+  },
+
   /** Encerra a sessão e libera o torrent e a conversão no servidor. */
   async encerrarSessao(sessaoId) {
     await clienteMedia().delete(`${BASE_SESSAO}/${sessaoId}`)
