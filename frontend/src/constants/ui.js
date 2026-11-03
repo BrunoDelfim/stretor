@@ -168,6 +168,16 @@ export const FIM_REPRODUZIDO = 0.95
 export const LIMIAR_LIBERAR_DOWNLOAD = 0.99
 
 /**
+ * Distância, em segundos, do fim do trecho já em buffer em que vale a pena
+ * esperar a conversão alcançar em vez de pedir um reposicionamento.
+ *
+ * É a diferença entre "só falta um pedacinho" — o FFmpeg publica em segundos — e
+ * "o usuário clicou lá na frente", onde esperar a conversão sequencial levaria
+ * minutos. Fora desta margem, o servidor reconverte a partir do alvo.
+ */
+export const MARGEM_CONVERSAO_S = 20
+
+/**
  * Intervalo do pulso de vida da sessão enquanto o vídeo toca, em ms.
  *
  * Depois de `pronto` o overlay deixa de consultar o status. Sem este pulso, o

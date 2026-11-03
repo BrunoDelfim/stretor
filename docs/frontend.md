@@ -324,6 +324,22 @@ da busca é
 tempo de filme, converte para local para decidir entre mover o playhead, recarregar
 um trecho já convertido ou pedir ao servidor que reconverta.
 
+A decisão de como atender a busca é
+[`executarSeek()`](../frontend/src/components/PlayerOverlay.vue:1610), sempre em
+tempo local:
+
+1. **já está em buffer** → move o playhead (instantâneo);
+2. **até `MARGEM_CONVERSAO_S` (20 s) do fim do buffer contíguo** → `startLoad`: a
+   conversão publica o resto em segundos, mais rápido que reconverter;
+3. **qualquer outro ponto** → o servidor é chamado para reconverter a partir do
+   tempo de filme escolhido. Vale para frente, para muito à frente e para antes do
+   início do trecho atual.
+
+A régua do que "já existe" é o **buffer contíguo** (`fimDoBufferContiguo()`), não o
+`seekable`: numa playlist `EVENT` este último pode reportar `Infinity`, e aí toda
+busca seria classificada como "já convertida" — o pedido ao servidor nunca
+aconteceria, que era o sintoma de "só funciona dentro do convertido".
+
 Dois detalhes que só aparecem com a barra absoluta:
 
 - Voltar para **antes** do início do trecho atual não tem solução local (aqueles
@@ -331,6 +347,9 @@ Dois detalhes que só aparecem com a barra absoluta:
   remoto, com o tempo de filme escolhido.
 - O valor do `<input>` do Plyr é **percentual** (`min=0 max=100`), não segundos.
   Lê-lo como segundos mandava toda busca para os primeiros 100 s do título.
+- Arrastar e soltar em pontos diferentes em sequência não perde o último clique:
+  enquanto um reposicionamento corre, o alvo mais recente fica em
+  `alvoRemotoPendente` e é atendido assim que o atual termina.
 
 ### Escolha do motor de HLS
 

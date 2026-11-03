@@ -15,6 +15,7 @@ import {
   INTERVALO_STATUS_SESSAO_MS,
   INTERVALO_HEARTBEAT_MS,
   LIMIAR_LIBERAR_DOWNLOAD,
+  MARGEM_CONVERSAO_S,
   MAX_RODADAS_DE_BUSCA,
   TENTATIVAS_FONTE_REDE,
   TIMEOUT_DIRETO_MS,
@@ -250,6 +251,15 @@ let timerTrecho = null
  * o trecho correspondente chegar.
  */
 let alvoDeSeek = null
+
+/*
+ * Último ponto pedido ao servidor enquanto outro reposicionamento corria.
+ *
+ * O usuário arrasta a barra e solta em pontos diferentes em sequência; o
+ * servidor atende um por vez e ignora o segundo. Sem esta fila de um item, o
+ * vídeo voltaria no primeiro alvo e o clique mais recente se perderia.
+ */
+let alvoRemotoPendente = null
 
 /** Diz se há uma busca em andamento (alvo capturado e ainda não alcançado). */
 function buscaEmAndamento() {
@@ -1168,7 +1178,16 @@ function vigiarFimDaReproducao(midia, minhaGeracao) {
  * duração antiga.
  */
 function duracaoExibida() {
-  return duracaoTotal.value ?? null
+  if (duracaoTotal.value) return duracaoTotal.value
+
+  /*
+   * Sem a duração do ffprobe (sessão antiga, leitura falha), a régua cai para a
+   * duração que o Plyr conhece. Sem esse recurso, `tempoDoControle()` devolveria
+   * `null` e o clique na barra simplesmente não faria nada.
+   */
+  const doPlayer = player?.duration
+
+  return Number.isFinite(doPlayer) && doPlayer > 0 ? doPlayer : null
 }
 
 function aplicarDuracaoReal() {
@@ -1424,10 +1443,20 @@ function instalarLinhaDoTempoAbsoluta() {
 
       const duracao = duracaoExibida() ?? Number.POSITIVE_INFINITY
       const absoluto = Math.min(alvoFilme, duracao)
+      const local = Math.max(absoluto - tempoBase, 0)
+
+      /*
+       * Além do que existe localmente, quem resolve é `executarSeek()`: escrever
+       * aqui faria o elemento clampear ao fim do buffer e o vídeo pularia para o
+       * fim do trecho convertido enquanto o usuário ainda arrasta.
+       */
+      const limiteLocal = Math.max(fimDoBufferContiguo(midia), fimDoSeekable(midia)) + MARGEM_CONVERSAO_S
+
+      if (local > limiteLocal) return
 
       // Escrever no elemento é sempre em tempo local: é a régua da playlist.
       try {
-        midia.currentTime = Math.max(absoluto - tempoBase, 0)
+        midia.currentTime = local
       } catch {
         // Fora do intervalo buscável o elemento recusa; a busca é tratada em
         // `executarSeek()`, que sabe pedir o trecho ao servidor.
@@ -1527,7 +1556,36 @@ function ligarControleDeSeek(midia) {
 function fimDoSeekable(midia) {
   if (!midia?.seekable?.length) return 0
 
-  return midia.seekable.end(midia.seekable.length - 1)
+  const fim = midia.seekable.end(midia.seekable.length - 1)
+
+  // `seekable` pode chegar como `Infinity` numa playlist `EVENT`: nesse caso ele
+  // não descreve o que existe de verdade, e usar o valor faria toda busca cair no
+  // "já convertido" — o vídeo nunca pedia o trecho ao servidor.
+  return Number.isFinite(fim) ? fim : 0
+}
+
+/**
+ * Fim do trecho contíguo, desde o início da timeline local, que está em buffer.
+ *
+ * É a régua honesta do que dá para tocar agora: o `buffered` descreve bytes que o
+ * MediaSource realmente tem, enquanto o `seekable` pode prometer mais do que
+ * existe (inclusive `Infinity`). O que estiver aqui dentro é salto instantâneo;
+ * o que estiver fora precisa ser buscado.
+ */
+function fimDoBufferContiguo(midia) {
+  const faixas = midia?.buffered
+
+  if (!faixas?.length) return 0
+
+  let fim = 0
+
+  for (let indice = 0; indice < faixas.length; indice += 1) {
+    if (faixas.start(indice) <= fim + 0.5) {
+      fim = Math.max(fim, faixas.end(indice))
+    }
+  }
+
+  return Number.isFinite(fim) ? fim : 0
 }
 
 /**
@@ -1618,7 +1676,12 @@ function executarSeek(alvoFilme) {
     return
   }
 
-  const fimConvertido = fimDoSeekable(midia)
+  /*
+   * A régua é o buffer contíguo — o que o MediaSource realmente tem. O
+   * `seekable` entra como reserva (pode cobrir trecho convertido que ainda não
+   * foi carregado), já saneado contra `Infinity`.
+   */
+  const fimConvertido = Math.max(fimDoBufferContiguo(midia), fimDoSeekable(midia))
 
   // Pista para o painel: distingue "busca dentro do buffer" de "busca além do
   // convertido", que são caminhos diferentes (mover o playhead x reposicionar).
@@ -1629,8 +1692,7 @@ function executarSeek(alvoFilme) {
 
   /*
    * Caminho nativo (Safari, sem hls.js): não há carga a reposicionar nem
-   * `liveSyncPosition` a prender. Quem busca é o próprio elemento — e antes esta
-   * função saía na primeira linha, deixando o clique na barra sem efeito algum.
+   * `liveSyncPosition` a prender. Quem busca é o próprio elemento.
    */
   if (!instanciaHls) {
     try {
@@ -1643,12 +1705,12 @@ function executarSeek(alvoFilme) {
   }
 
   /*
-   * Fora do buffer mas dentro do que já foi convertido: o trecho existe no
-   * servidor, só não está carregado. Aqui o `startLoad` é legítimo — não há
-   * buffer daquele ponto para preservar — e a borda presa ao alvo faz a carga
-   * seguir para o ponto buscado em vez de escapar para a borda da conversão.
+   * Quase no fim do que já existe em buffer: a conversão publica o resto em
+   * segundos, e esperar por ela é mais rápido do que descartar tudo e reconverter.
+   * A borda presa ao alvo (`fixarBordaAoPlayhead`) faz a carga seguir para lá em
+   * vez de escapar para a borda da conversão.
    */
-  if (alvo <= fimConvertido + 0.5) {
+  if (alvo <= fimConvertido + MARGEM_CONVERSAO_S) {
     alvoDeSeek = alvo
 
     instanciaHls.startLoad(alvo)
@@ -1657,10 +1719,10 @@ function executarSeek(alvoFilme) {
   }
 
   /*
-   * Além do convertido o trecho simplesmente ainda não existe no servidor, e
-   * insistir não adianta: a conversão sequencial levaria minutos para alcançar o
-   * ponto. O alvo da barra está na timeline local, então somamos o deslocamento
-   * para pedir ao servidor o tempo de filme correspondente.
+   * Qualquer outro ponto — inclusive muito à frente — é pedido ao servidor: ele
+   * reconverte a partir do tempo de filme escolhido. É o que permite pular para
+   * o meio de um filme de duas horas sem esperar a conversão sequencial chegar
+   * lá, que levaria minutos.
    */
   buscarTrechoRemoto(alvoFilme).catch(() => {})
 }
@@ -1679,6 +1741,19 @@ async function buscarTrechoRemoto(tempoFilme) {
   const sessao = sessaoId
 
   if (!sessao) return
+
+  /*
+   * Já existe um reposicionamento em curso. Disparar outro seria ignorado pelo
+   * servidor (ele devolve o estado do que está rodando) e criaria dois players
+   * competindo pela tela; guardamos o alvo e o atendemos ao final.
+   */
+  if (buscandoTrecho.value) {
+    alvoRemotoPendente = tempoFilme
+
+    return
+  }
+
+  alvoRemotoPendente = null
 
   // A timeline inteira vai mudar: a insistência num trecho antigo perde sentido.
   // O mesmo vale para as recuperações de mídia: a playlist nova é outro stream.
@@ -1713,6 +1788,7 @@ async function buscarTrechoRemoto(tempoFilme) {
     await streamingService.solicitarSeek(sessao, tempoFilme)
   } catch {
     if (!cancelado && minhaGeracao === geracao) {
+      alvoRemotoPendente = null
       buscandoTrecho.value = false
       erro.value = 'Não foi possível buscar este trecho. Tente novamente.'
       estado.value = 'erro'
@@ -1732,6 +1808,7 @@ async function buscarTrechoRemoto(tempoFilme) {
    * em `preparando` prenderia o usuário num spinner eterno sem saída.
    */
   if (!status) {
+    alvoRemotoPendente = null
     erro.value = 'Não foi possível buscar este trecho. Tente novamente.'
     estado.value = 'erro'
     return
@@ -1744,6 +1821,7 @@ async function buscarTrechoRemoto(tempoFilme) {
   const url = streamingService.urlPlaylist(status.playlist)
 
   if (!url) {
+    alvoRemotoPendente = null
     erro.value = 'Não foi possível remontar o vídeo a partir deste ponto.'
     estado.value = 'erro'
     return
@@ -1755,6 +1833,17 @@ async function buscarTrechoRemoto(tempoFilme) {
   idiomaConfirmado.value = status.idioma_audio_rotulo ?? idiomaConfirmado.value
 
   await iniciarPlayer(url, minhaGeracao)
+
+  /*
+   * Enquanto este reposicionamento corria, o usuário pode ter clicado em outro
+   * ponto. Atende agora o pedido mais recente, em vez de deixá-lo no alvo antigo.
+   */
+  const pendente = alvoRemotoPendente
+  alvoRemotoPendente = null
+
+  if (pendente !== null && pendente !== tempoFilme && !cancelado && minhaGeracao === geracao) {
+    buscarTrechoRemoto(pendente).catch(() => {})
+  }
 }
 
 /**
@@ -2544,6 +2633,7 @@ async function iniciar() {
   recuperacoesDeMidia = 0
   // Uma busca pendente pertence ao filme anterior.
   alvoDeSeek = null
+  alvoRemotoPendente = null
   // A timeline do filme novo começa do zero.
   tempoBase = 0
   buscandoTrecho.value = false
