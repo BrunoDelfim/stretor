@@ -5519,7 +5519,10 @@ O ciclo de vida do download tem cinco fechaduras, em
   (`POST /api/media/sessao/{id}/liberar`). A sessão e os segmentos ficam, então um
   replay do que já foi convertido continua funcionando.
 - **Saiu do filme.** Fechar o player, trocar de episódio ou tentar outra fonte
-  encerra a sessão (`DELETE`), e com ela vão pack, segmentos e FFmpeg.
+  encerra a sessão (`DELETE`), e com ela vão pack, segmentos e FFmpeg. Fechar a
+  aba ou recarregar a página é o mesmo desfecho, só que pelo `pagehide`/
+  `beforeunload` com `keepalive`: o Vue não chega a desmontar nada nesse caso, e
+  antes o `DELETE` simplesmente não saía.
 - **Aba abandonada.** Depois de `pronto` o player manda um pulso a cada 5 min;
   silêncio por 20 min significa que ninguém está assistindo, e a varredura
   encerra a sessão. Também apaga diretórios que não pertencem a sessão viva.
@@ -5529,6 +5532,34 @@ O ciclo de vida do download tem cinco fechaduras, em
 
 Sem isso o resíduo de cada restart se acumulava em silêncio: foram 104 GB de
 packs em `/tmp` antes de o disco encher.
+
+**Um processo que não voltava.** O container rodava `node --watch src/index.js`,
+que reinicia quando um arquivo muda mas **não** quando o processo morre. Numa
+máquina de 8 GB o OOM killer derruba justamente este nó — o único com WebTorrent
+e FFmpeg —, e o `--watch` ficava parado imprimindo `Failed running` até alguém
+tocar num arquivo. O sintoma chegava ao usuário como "achou stream direto e
+depois saiu procurando fonte até dizer que não tinha nenhuma": todas as
+tentativas eram conexão recusada, não release ruim.
+
+A correção tem quatro partes:
+
+- o processo roda sob [`supervisor.sh`](../media-service/supervisor.sh), que o
+  reinicia em dois segundos quando ele cai;
+- `NODE_OPTIONS=--max-old-space-size` (`MEDIA_HEAP_MB`) põe teto no heap;
+- `MEDIA_MAX_CONNS` (30, no lugar das 55 do WebTorrent) corta os buffers por
+  peer;
+- `MEDIA_FFMPEG_THREADS` (2) corta os buffers por thread do x264.
+
+O hot reload do media-service ficou de fora de propósito: o `--watch` não sai do
+lugar depois que o filho morre, então ele não podia ser o supervisor. Quem edita
+o serviço usa `docker compose restart media-service`.
+
+**Links diretos não entram no cache.** A URL do stream direto é assinada pelo CDN
+e vence sozinha; guardada pelo TTL de meia hora, a abertura seguinte recebia um
+link que respondia `401 Credenciais inválidas.` e o media-service não conseguia
+abrir o arquivo. O cache de provedores agora guarda apenas releases de torrent
+(`semUrlsTemporarias()` em
+[`CatalogoProvedores`](../backend/app/Services/Torrents/CatalogoProvedores.php)).
 
 **Por que o download não acontece no PC do cliente.** Seria o ideal em teoria,
 mas o navegador só toca o que ele sabe decodificar: MKV, HEVC, AC3 e boa parte

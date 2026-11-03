@@ -402,6 +402,10 @@ services:
     container_name: stretor_media_service
     restart: unless-stopped
     working_dir: /app
+    # O CMD da imagem já é o supervisor; repetido aqui para valer mesmo sem
+    # rebuild, já que o código chega por volume. O `node --watch` não reinicia a
+    # aplicação depois que ela morre — e é exatamente isso que um OOM faz.
+    command: ["sh", "/app/supervisor.sh"]
     # DNS confiável, pelo mesmo motivo do backend e do Prowlarr: é este container
     # que abre o torrent, e o resolver herdado da operadora costuma bloquear ou
     # devolver NXDOMAIN para domínios de tracker. Sem resolver os anunciadores
@@ -432,6 +436,18 @@ services:
       - PORT=3000
       - REDIS_URL=redis://redis:6379
       - STORAGE_PATH=/app/storage
+      # Teto do heap do nó. O notebook tem 8 GB e a stack inteira (backend,
+      # Vite, Postgres, Redis, Prowlarr) já ocupa parte; sem limite o processo
+      # cresce até virar o alvo do OOM killer, que mata tudo de uma vez.
+      - NODE_OPTIONS=--max-old-space-size=${MEDIA_HEAP_MB:-384}
+      # Conexões por torrent. Cada peer mantém fila e buffers próprios: o padrão
+      # de 55 multiplica a memória de um pack inteiro sem ganho proporcional de
+      # velocidade numa rede doméstica.
+      - MEDIA_MAX_CONNS=${MEDIA_MAX_CONNS:-30}
+      # Threads do x264. Cada thread carrega seus próprios buffers (dezenas de
+      # MB num 1080p). Duas mantêm a conversão à frente da reprodução num
+      # notebook e evitam que o FFmpeg seja o maior consumidor da máquina.
+      - MEDIA_FFMPEG_THREADS=${MEDIA_FFMPEG_THREADS:-2}
       # Servidores que o entrypoint grava no `/etc/resolv.conf` do container. O
       # forwarder do Docker entra como último da lista (reserva para os nomes
       # internos do compose), e não como único servidor.

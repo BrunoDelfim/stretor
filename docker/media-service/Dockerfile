@@ -31,4 +31,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 EXPOSE 3000
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["npm", "run", "dev"]
+# O supervisor (e não o `npm run dev`) porque o `node --watch` não reinicia a
+# aplicação depois que ela morre — e um OOM killer derruba justamente o nó com o
+# WebTorrent e o FFmpeg. Sem o laço, o serviço ficava fora do ar até alguém
+# tocar num arquivo, e o player anunciava "nenhuma fonte encontrada".
+CMD ["sh", "/app/supervisor.sh"]

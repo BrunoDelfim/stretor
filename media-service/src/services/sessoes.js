@@ -142,6 +142,13 @@ const cliente = new WebTorrent({
   utp: false,
   dht: true,
   torrentPort: PORTA_TORRENT,
+  /*
+   * Cada peer tem fila de pedidos e buffers próprios. Num pack inteiro o padrão
+   * de 55 conexões multiplica a memória sem ganho de velocidade numa rede
+   * doméstica — e nesta máquina de 8 GB quem paga é o processo inteiro, morto
+   * pelo OOM killer no meio da reprodução.
+   */
+  maxConns: Number(process.env.MEDIA_MAX_CONNS) || 30,
 })
 
 /** Mapa `sessao_id → sessão`. */

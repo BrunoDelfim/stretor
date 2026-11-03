@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Plyr from 'plyr'
 import Hls from 'hls.js'
 import 'plyr/dist/plyr.css'
@@ -1917,6 +1917,9 @@ async function tentarFontes(fontes, minhaGeracao, minhaAbertura, filme) {
     // A fonte não pôde ser alcançada (nome que não resolve, conversão que cai na
     // abertura). Não é defeito do release: a resposta certa é tentar de novo.
     rede: 0,
+    // Nenhuma resposta do media-service: o serviço caiu (OOM) ou está subindo.
+    // Separado de `erro` porque a conclusão para o usuário é outra.
+    servico: 0,
     erro: 0,
   }
 
@@ -2016,9 +2019,14 @@ async function tentarFontes(fontes, minhaGeracao, minhaAbertura, filme) {
 
         if (cancelado || minhaAbertura !== abertura) return { conectou: false }
       }
-    } catch {
-      // Fonte indisponível: seguimos para a próxima.
-      registrarDesistencia(desistencias, 'erro')
+    } catch (falha) {
+      /*
+       * Fonte indisponível: seguimos para a próxima. Quando nem a conexão com o
+       * media-service aconteceu, o problema não é a fonte: o serviço está fora
+       * do ar (ou subindo), e a mensagem final precisa dizer isso em vez de
+       * culpar um release que nunca chegou a ser aberto.
+       */
+      registrarDesistencia(desistencias, falha?.response ? 'erro' : 'servico')
     }
   }
 
@@ -2065,6 +2073,16 @@ function mensagemDeFalha(desistencias, total, recusadasPorIdioma) {
 
   if (desistencias.inexistente > 0) {
     return 'A sessão de reprodução expirou. Tente novamente.'
+  }
+
+  /*
+   * Serviço de mídia mudo é outra história: não é a fonte que está ruim, é o
+   * processo que ficou fora do ar. Ele volta sozinho (o supervisor reinicia em
+   * dois segundos), então a ação é tentar de novo — e a mensagem não pode
+   * mandar o usuário trocar de lançamento por causa disso.
+   */
+  if (desistencias.servico > 0) {
+    return 'O serviço de mídia não respondeu. Ele volta sozinho em instantes — tente novamente.'
   }
 
   /*
@@ -2826,9 +2844,37 @@ watch(
   { immediate: true }
 )
 
+/**
+ * Avisa o media-service quando a página está indo embora.
+ *
+ * Fechar a aba, recarregar ou o celular bloquear a tela **não** passa pelo
+ * `onUnmounted`: o Vue não chega a desmontar nada, e o `DELETE` normal nunca sai.
+ * Sem este aviso a sessão continuava viva com o pack baixado no disco até a
+ * varredura de inatividade — e o usuário pediu justamente o contrário: o vídeo
+ * pode baixar enquanto assiste, mas sai do disco quando ele sai.
+ */
+function aoSairDaPagina() {
+  const sessao = sessaoId
+
+  if (!sessao) return
+
+  // A referência some antes do envio: um `pagehide` seguido de `beforeunload`
+  // não deve encerrar a mesma sessão duas vezes.
+  sessaoId = null
+
+  streamingService.encerrarSessaoAoFechar(sessao)
+}
+
+onMounted(() => {
+  window.addEventListener('pagehide', aoSairDaPagina)
+  window.addEventListener('beforeunload', aoSairDaPagina)
+})
+
 onUnmounted(() => {
   document.body.style.overflow = ''
   window.removeEventListener('keydown', aoTeclar)
+  window.removeEventListener('pagehide', aoSairDaPagina)
+  window.removeEventListener('beforeunload', aoSairDaPagina)
   destruirPlayer()
   limparSessao()
 })

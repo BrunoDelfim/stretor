@@ -59,6 +59,17 @@ const AUDIO_COMPATIVEIS = ['aac', 'mp3']
 const DURACAO_SEGMENTO = 4
 
 /**
+ * Threads do encoder, quando o ambiente pede um teto.
+ *
+ * Cada thread do x264 mantém buffers próprios — dezenas de MB num 1080p — e o
+ * OOM killer mata o processo inteiro quando a máquina aperta. Zero significa
+ * "deixe o FFmpeg decidir", que é o comportamento histórico; a stack de
+ * desenvolvimento define duas, que ainda mantêm a conversão à frente da
+ * reprodução num notebook.
+ */
+const THREADS_FFMPEG = Number(process.env.MEDIA_FFMPEG_THREADS) || 0
+
+/**
  * Intervalo máximo entre keyframes, em segundos, que ainda toleramos no remux.
  *
  * No modo `remux` usamos `-c copy` e o muxer HLS só corta em keyframes. Se o
@@ -1319,6 +1330,7 @@ function aplicarModo(comando, modo) {
        * Declarar o formato de saída é o que garante o resultado 8-bit.
        */
       '-pix_fmt yuv420p',
+      ...(THREADS_FFMPEG > 0 ? [`-threads ${THREADS_FFMPEG}`] : []),
       `-force_key_frames expr:gte(t,n_forced*${DURACAO_SEGMENTO})`,
     ])
 }

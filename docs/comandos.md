@@ -366,8 +366,9 @@ docker compose exec media-service npm test
 docker compose exec media-service sh -lc \
   'MEDIA_TORRENT_PORT=51414 node --test --test-force-exit --test-concurrency=1 test/'
 
-# Subir em modo watch durante o desenvolvimento
-docker compose exec media-service npm run dev
+# O serviço já sobe sob o supervisor (reinicia sozinho em 2s se cair). Para
+# recarregar depois de editar o código do media-service:
+docker compose restart media-service
 ```
 
 ## Receitas rápidas

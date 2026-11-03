@@ -1910,7 +1910,15 @@ class CatalogoProvedores
         } else {
             $fontes = $this->consultarProvedor($provedor, $id, $titulo, $ano, $imdbId, $temporada, $episodio);
 
-            Cache::put($chave, $fontes, $fontes === [] ? $ttlVazio : $ttl);
+            /*
+             * A URL do stream direto é assinada e morre sozinha: guardá-la por
+             * meia hora entrega ao player um link que já responde `401`, e a
+             * fonte boa vira "fonte que não abre" na próxima abertura. O que
+             * fica no cache são as releases de torrent; o direto é reconsultado.
+             */
+            $guardaveis = $this->semUrlsTemporarias($fontes);
+
+            Cache::put($chave, $guardaveis, $guardaveis === [] ? $ttlVazio : $ttl);
         }
 
         $this->censo[$id]['consultas']++;
@@ -1988,6 +1996,10 @@ class CatalogoProvedores
 
         $ttl = (int) config('services.torrents.cache_ttl', 1800);
 
+        // Lote vazio fica pouco tempo: "nada encontrado" costuma ser um blip do
+        // provedor, e meia hora de silêncio esconderia a resposta boa seguinte.
+        $ttlVazio = (int) config('services.torrents.cache_ttl_vazio', 120);
+
         $bypass = (bool) config('services.torrents.cache_bypass', false);
 
         $doCache = ! $bypass && Cache::has($chave);
@@ -1998,7 +2010,9 @@ class CatalogoProvedores
 
         $inicio = hrtime(true);
 
-        $fontes = Cache::remember($chave, $ttl, function () use ($provedor, $id, $termos, $ano, $imdbId, $temporada, $episodio) {
+        if ($doCache) {
+            $fontes = (array) Cache::get($chave, []);
+        } else {
             try {
                 $fontes = $provedor->buscarVarios($termos, $ano, $imdbId, $temporada, $episodio);
 
@@ -2007,16 +2021,20 @@ class CatalogoProvedores
                     'termos' => count($termos),
                     'fontes' => count($fontes),
                 ]);
-
-                return $fontes;
             } catch (\Throwable $excecao) {
                 $this->censo[$id]['erros']++;
 
                 report($excecao);
 
-                return [];
+                $fontes = [];
             }
-        });
+
+            // Mesmo motivo do `buscarComCache()`: o link direto expira e não
+            // pode ser servido por meia hora a partir do cache.
+            $guardaveis = $this->semUrlsTemporarias($fontes);
+
+            Cache::put($chave, $guardaveis, $guardaveis === [] ? $ttlVazio : $ttl);
+        }
 
         $this->censo[$id]['consultas']++;
         $this->censo[$id]['brutas'] += count($fontes);
@@ -2027,6 +2045,27 @@ class CatalogoProvedores
         }
 
         return $fontes;
+    }
+
+    /**
+     * Tira da lista o que não pode ser cacheado.
+     *
+     * A fonte direta carrega uma URL assinada pelo CDN: ela vale por minutos ou
+     * horas, não pelo TTL de meia hora do cache. Guardada, a próxima abertura do
+     * player recebia um link vencido — o media-service não conseguia abrir o
+     * arquivo (`401 Credenciais inválidas.`) e o usuário via a fonte "verificada"
+     * falhar até chegar em "nenhuma fonte encontrada". Sem cache, a URL é pedida
+     * de novo ao provedor, que devolve uma válida.
+     *
+     * @param  array<int, array<string, mixed>>  $fontes
+     * @return array<int, array<string, mixed>>
+     */
+    private function semUrlsTemporarias(array $fontes): array
+    {
+        return array_values(array_filter(
+            $fontes,
+            fn (array $fonte): bool => ($fonte['tipo'] ?? '') !== 'direto'
+        ));
     }
 
     /**

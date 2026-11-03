@@ -206,6 +206,34 @@ export const streamingService = {
   },
 
   /**
+   * Encerra a sessão no instante em que a página vai embora.
+   *
+   * `onUnmounted` não roda quando a aba é fechada, recarregada ou o celular
+   * bloqueia a tela — e sem este aviso a sessão ficava viva (com o pack baixado
+   * no disco) até a varredura de inatividade, vinte minutos depois. O
+   * `keepalive` é o que permite a requisição terminar de sair mesmo com a
+   * página morrendo; não esperamos resposta porque não há mais tela para
+   * mostrar erro.
+   *
+   * Devolve `false` quando não há sessão para encerrar, para o chamador saber
+   * que nada foi enviado.
+   */
+  encerrarSessaoAoFechar(sessaoId) {
+    if (!sessaoId) return false
+
+    const api = useApiStore()
+    const url = `${api.mediaServiceUrl}${BASE_SESSAO}/${sessaoId}`
+
+    try {
+      fetch(url, { method: 'DELETE', keepalive: true }).catch(() => {})
+    } catch {
+      // Navegador antigo sem `keepalive`: a varredura de inatividade cobre.
+    }
+
+    return true
+  },
+
+  /**
    * Monta a URL absoluta da playlist HLS.
    *
    * O status devolve o caminho no formato interno do Express
