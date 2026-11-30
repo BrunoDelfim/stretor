@@ -6,7 +6,7 @@ Plataforma de processamento de mídia (vídeo/áudio) com arquitetura de micross
 
 ```
 ┌─────────────┐      ┌──────────────┐      ┌──────────────────┐
-│  Frontend   │─────▶│   Backend    │─────▶│  Media Service   │
+│  Frontend   │─────▶   Backend    │─────▶  Media Service   │
 │  Vue 3      │      │  Laravel 11  │      │  Node + FFmpeg   │
 │  (Vite)     │      │  (API REST)  │      │                  │
 └─────────────┘      └──────┬───────┘      └────────┬─────────┘
