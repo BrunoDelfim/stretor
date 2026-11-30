@@ -560,6 +560,25 @@ class ClienteHttp
             return true;
         }
 
+        /*
+         * Página no lugar do arquivo é recusa, mesmo sem a frase de conta.
+         *
+         * Um `403 Forbidden` de CDN vem como `<html>` e não traz nenhuma das
+         * marcas de `contaSemAcesso`. Até esta regra, ele caía no `return true`
+         * do fim do método e a fonte entrava na lista. Agora o corpo de página
+         * já é prova suficiente para descartar.
+         */
+        if ($this->corpoEhPagina($amostra['corpo'])) {
+            Log::debug('Sonda de arquivo: o corpo é uma página de erro; ela é descartada.', [
+                'url' => $url,
+                'status' => $amostra['status'],
+                'tipo' => $amostra['tipo'],
+                'amostra' => mb_substr(trim($amostra['corpo']), 0, 120),
+            ]);
+
+            return false;
+        }
+
         if ($this->contaSemAcesso($amostra['corpo'])) {
             Log::warning('Sonda de arquivo: a fonte respondeu conta sem acesso; ela é descartada.', [
                 'url' => $url,
@@ -618,6 +637,10 @@ class ClienteHttp
             'status' => $amostra['status'],
             'tipo' => $amostra['tipo'],
             'amostra' => mb_substr(trim($amostra['corpo']), 0, 80),
+            // O corpo HTML é o que mais engana: vem com `Content-Type` de vídeo
+            // (o `403` do `hclod.qzz.io` anunciava `application/vnd.apple.mpegurl`)
+            // e só o conteúdo prova que é página de erro.
+            'corpo_e_html' => $this->corpoEhPagina($amostra['corpo']),
         ]);
 
         return false;
@@ -635,6 +658,25 @@ class ClienteHttp
     private function pareceVideo(array $amostra): bool
     {
         $tipo = $amostra['tipo'];
+
+        /*
+         * O corpo de erro vence o `Content-Type`.
+         *
+         * O caso que abriu esta regra: o `watchplay.shop` (catálogo por id)
+         * entregou `vid7102402.hclod.qzz.io/.../playlist.m3u8?md5=...` com
+         * `403 Forbidden` e — o detalhe cruel — `Content-Type:
+         * application/vnd.apple.mpegurl`, que é o tipo de uma playlist HLS de
+         * verdade. A sonda antiga aprovava pelo cabeçalho sem olhar o corpo, a
+         * fonte entrava na lista e o `ffmpeg` do media-service morria na abertura
+         * ("Error opening input file"), mandando o usuário buscar outra fonte.
+         *
+         * Nenhum MP4, MKV ou playlist HLS começa com `<html`. Quando os primeiros
+         * bytes são uma página, é erro do CDN disfarçado — independentemente do
+         * `Content-Type` que ele anunciou.
+         */
+        if ($this->corpoEhPagina($amostra['corpo'])) {
+            return false;
+        }
 
         if (str_starts_with($tipo, 'video/')
             || str_contains($tipo, 'mpegurl')
@@ -654,6 +696,29 @@ class ClienteHttp
         return str_contains($inicio, 'ftyp')
             || stripos($inicio, '#EXTM3U') !== false
             || str_starts_with($inicio, 'ID3');
+    }
+
+    /**
+     * Diz se o começo do corpo é uma página (HTML/XML) e não mídia.
+     *
+     * É a prova que o `Content-Type` não dá: há CDN que anuncia o tipo de vídeo
+     * (`application/vnd.apple.mpegurl`) e serve a página de `403 Forbidden` no
+     * corpo. Comparar os primeiros bytes contra as aberturas de documento separa
+     * um erro disfarçado de um arquivo real — que nunca começa com `<`.
+     *
+     * A comparação é feita no começo já aparado, e não em todo o corpo, porque
+     * um MP4 pode conter a string `<html` em metadados; o que importa é a
+     * primeira coisa que o servidor entrega.
+     */
+    private function corpoEhPagina(string $corpo): bool
+    {
+        $inicio = strtolower(ltrim(substr($corpo, 0, 64)));
+
+        return str_starts_with($inicio, '<html')
+            || str_starts_with($inicio, '<!doctype')
+            || str_starts_with($inicio, '<head')
+            || str_starts_with($inicio, '<body')
+            || str_starts_with($inicio, '<?xml');
     }
 
     /**

@@ -5,6 +5,48 @@ permite reproduzir, que ainda não tem correção fechada. Não é o diário de 
 (esse é [`plans/`](../plans/), que guarda o "porquê" das decisões já tomadas) —
 aqui só entra o que ainda precisa de ação.
 
+## O `403` com cara de playlist aprovava fonte morta — resolvido no corpo vence o `Content-Type`
+
+**Observado em 2026-11-30, com "Cara-de-Barro" (TMDB 1400940).** O catálogo por id
+devolveu uma fonte `direto` com a URL
+`vid7102402.hclod.qzz.io/st/_s3_/v00/1400940/playlist.m3u8?md5=…&expires=…`
+(o `watchplay.shop`, já documentado em [Integrações](integracoes.md)). O player
+parava em `motivo: sem_dados` com
+`ffmpeg exited with code 8: Error opening input file`, e recomeçava a procura
+por outra fonte em todo título.
+
+**Diagnóstico (com a URL na mão).** O host respondia:
+
+```
+HTTP 403 Forbidden
+Content-Type: application/vnd.apple.mpegurl     ← tipo de playlist HLS real
+corpo: <html><head><title>403 Forbidden</title>…
+```
+
+A sonda [`pareceVideo()`](../backend/app/Services/Torrents/ClienteHttp.php:1)
+aprovava pelo **`Content-Type`** e retornava antes de olhar o corpo. O `403` não
+está em `STATUS_DE_ARQUIVO_MORTO` (é `401/404/410/503`), então caía na leitura de
+bytes — que também aprovava pelo cabeçalho. A fonte entrava na lista, dispensava a
+cascata e morria no `ffmpeg`.
+
+**Correção.** O **corpo de página vence o `Content-Type`**: se os primeiros bytes
+são uma abertura de HTML/XML (`<html`, `<!doctype`, `<head`, `<body`, `<?xml`), a
+fonte é recusada, independentemente do tipo anunciado. A regra mora em
+[`corpoEhPagina()`](../backend/app/Services/Torrents/ClienteHttp.php:1) e é usada
+pelas duas sondas (`pareceVideoServido()` e `arquivoServido()`). A postura
+**tímida** continua: `403` **sem corpo** segue aprovado (anti-hotlink não é prova
+de morte). Validado ao vivo com a URL do caso — as duas sondas agora devolvem
+`false` — e travado por quatro casos em
+[`ClienteHttpSondaTest`](../backend/tests/Unit/ClienteHttpSondaTest.php:1)
+(`403 + mpegurl + corpo HTML` recusa; `403` sem corpo aprova; playlist real
+aprova; MP4 com `ftyp` aprova).
+
+**O que continua em aberto neste caminho:** a fonte do `watchplay.shop` foi
+recusada por estar expirada (o `md5` da assinatura não valia mais), não por bug
+de leitura. Se o host passar a exigir `Referer`/`Origin`, o `ffmpeg` (que só manda
+`User-Agent`) continuará recusado — o alerta certo seria mandar os cabeçalhos de
+origem na conversão, não afrouxar a sonda.
+
 ## O modal de série parecia esconder temporadas — resolvido no rótulo do seletor
 
 **Observado em 2026-10-30, com o "Dexter" da Home e com "Lupin".** O usuário

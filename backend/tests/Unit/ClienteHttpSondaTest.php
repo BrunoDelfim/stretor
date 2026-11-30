@@ -24,7 +24,7 @@ class ClienteHttpSondaTest extends TestCase
 {
     private function cliente(): ClienteHttp
     {
-        return new ClienteHttp(new OrcamentoBusca());
+        return new ClienteHttp(new OrcamentoBusca);
     }
 
     /** `401` é recusa de credencial: nenhum player transforma isso em vídeo. */
@@ -69,6 +69,58 @@ class ClienteHttpSondaTest extends TestCase
     {
         Http::fake([
             '*' => Http::response("#EXTM3U\n#EXT-X-VERSION:3\n", 200, ['Content-Type' => 'application/vnd.apple.mpegurl']),
+        ]);
+
+        $this->assertTrue($this->cliente()->pareceVideoServido('https://host.test/filme.m3u8'));
+    }
+
+    /**
+     * O caso real que abriu esta regra: `403` servido com `Content-Type` de vídeo.
+     *
+     * O `watchplay.shop` entregou
+     * `vid7102402.hclod.qzz.io/.../playlist.m3u8?md5=...` respondendo `403` e
+     * anunciando `application/vnd.apple.mpegurl` — o tipo de uma playlist HLS de
+     * verdade. A sonda antiga aprovava pelo cabeçalho e nem olhava o corpo; a
+     * fonte entrava na lista e o `ffmpeg` do media-service morria em "Error
+     * opening input file", mandando o usuário buscar outra fonte. O corpo prova
+     * que é página de erro, e isso vence o `Content-Type`.
+     */
+    public function test_403_com_cara_de_playlist_mas_corpo_html_nao_e_video(): void
+    {
+        Http::fake([
+            '*' => Http::response(
+                "<html>\r\n<head><title>403 Forbidden</title></head>\r\n<body>...</body>\r\n</html>",
+                403,
+                ['Content-Type' => 'application/vnd.apple.mpegurl'],
+            ),
+        ]);
+
+        $this->assertFalse($this->cliente()->pareceVideoServido('https://vid7102402.hclod.qzz.io/st/_s3_/v00/1400940/playlist.m3u8?md5=x'));
+    }
+
+    /** A mesma página de `403`, agora pela sonda de existência. */
+    public function test_arquivo_servido_recusa_pagina_de_erro_mesmo_sem_frase_de_conta(): void
+    {
+        Http::fake([
+            '*' => Http::response(
+                '<html><head><title>403 Forbidden</title></head></html>',
+                403,
+                ['Content-Type' => 'application/vnd.apple.mpegurl'],
+            ),
+        ]);
+
+        $this->assertFalse($this->cliente()->arquivoServido('https://host.test/filme.m3u8'));
+    }
+
+    /**
+     * A postura tímida continua para o `403` **sem corpo**: um CDN de anti-hotlink
+     * devolve o status sem servir nada, e a fonte pode abrir com o cabeçalho
+     * certo. Sem prova de erro, não se condena.
+     */
+    public function test_403_sem_corpo_continua_aprovado(): void
+    {
+        Http::fake([
+            '*' => Http::response('', 403, ['Content-Type' => 'application/vnd.apple.mpegurl']),
         ]);
 
         $this->assertTrue($this->cliente()->pareceVideoServido('https://host.test/filme.m3u8'));
