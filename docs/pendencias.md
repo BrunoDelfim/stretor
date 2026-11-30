@@ -5,45 +5,43 @@ permite reproduzir, que ainda não tem correção fechada. Não é o diário de 
 (esse é [`plans/`](../plans/), que guarda o "porquê" das decisões já tomadas) —
 aqui só entra o que ainda precisa de ação.
 
-## A análise de um app de terceiro (Android) — reconhecimento feito, sem API de conteúdo
+## A análise de um app de terceiro (Android) — API mapeada, assinatura em aberto
 
 **Observado em 2026-11-30.** Analisamos um aplicativo Android de streaming (não
 citado no código do projeto, por decisão do próprio autor) que se apresenta como
 navegador e executa catálogo próprio. O objetivo era descobrir se a API dele
 poderia alimentar o passo zero do stream direto.
 
-**Método (sem instalar ferramentas no projeto):** o pacote `.xapk` foi aberto com
-`unzip`; o APK base extraído; e os 13 `classes*.dex` varridos com `strings`. O
-pacote **não** entra no versionamento — o `.gitignore` cobre a pasta local da
-análise e as extensões `*.apk`, `*.xapk` e `*.dex`.
+**Método (temporário, nada disto permanece no ambiente):** `.xapk` aberto com
+`unzip`; APK base extraído; `jadx` 1.5.0 + JRE 21 portáteis em `/tmp`, com
+`-Xmx400m` por DEX (o APK tem **13 `classes*.dex`**, ~120 MB — descompilar tudo
+de uma vez derruba uma máquina de 8 GB); `androguard` num venv temporário para
+ler o `AndroidManifest.xml` binário. O pacote **não** entra no versionamento — o
+`.gitignore` cobre a pasta local da análise e `*.apk`, `*.xapk`, `*.dex`.
 
-**O que a análise revelou:**
+### O que ficou provado
 
 | Achado | Detalhe |
 |---|---|
-| Navegador embutido | **359** ocorrências de `WebViewClient`/`evaluateJavascript`/`shouldOverrideUrlLoading` — o "modo streaming" roda sobre WebView |
-| Base da API própria | `https://lumibrowser.vd7au6.com/` (CloudFront), com espelho `lumibrowser.z8y2.com` |
-| Rotas achadas | `device/login`, `device/login_status`, `api/public/upgrade` |
-| Respostas hoje | raiz devolve `error1`; `/api/public/upgrade` devolve `system err-or` — **falta o cabeçalho de autenticação de dispositivo** |
-| Ruído | 12 dos 13 DEX são SDK de anúncio (AppLovin, Moloco, Pangle/TikTok, Unity, Vungle, IronSource, ByteDance, Fyber) |
-| Domínios de telemetria de SDK | `x.everestop.io`, `x.thecatmachine.com`, `x.blueduckredapple.com` — **não** são API de conteúdo |
-| `dg10.tv` | hardcoded como `http://`, **não responde** hoje |
+| Base da API | `https://lumibrowser.vd7au6.com/` (CloudFront). A URL é **dinâmica**: o app faz `GET https://lumibrowser.z8y2.com/error.png` — um arquivo de **texto** cujo conteúdo é a base — e aplica em `RetrofitUrlManager.setGlobalDomain()` |
+| Distinção de erro | rota inexistente responde `error1`; rota **existente com validação falhando** responde `system err-or`. Isso confirma que as rotas são reais |
+| Interface Retrofit | `pb/m.java`: **tudo `POST` + `@FormUrlEncoded` + `@FieldMap`** |
+| Rotas de conteúdo | `/api/search/result`, `/api/search/suggest`, `/api/search/hot_search`, `/api/vod/info_new`, `/api/channel/get_list`, `/api/channel/get_info`, `/api/type/get_list`, `/api/public/init`, `/api/public/get_sys_conf`, `/api/public/login`, `/api/user/info`, `/api/discuss/get_list_new` |
+| Autenticação | por **parâmetros de formulário** (`deviceID`, `appID`, `sign`); `IVPatternLayout` (o interceptor de header) é **vazio** — não há header fixo |
+| Assinatura (SDK de ads) | `sign = MD5(deviceID + valoresConcatenadosDasChavesOrdenadas + APP_KEY)`, com `APP_KEY` vindo do `<meta-data>` do manifest |
+| Chaves do `<meta-data>` | `OKT_SDK_APP_ID=2351`, `OKT_SDK_API=https://sdkapi-ga.biggogo.com` e uma `APP_KEY` de 32 hex (omitida aqui de propósito — o projeto não guarda credencial em documentação) |
+| Navegador embutido | **359** ocorrências de `WebViewClient`/`evaluateJavascript` — o "modo streaming" roda sobre WebView |
 
-**Conclusão.** O app **não expõe um catálogo consultável sem autenticação**: a API
-exige um *device login* (token de aparelho), e o conteúdo é exibido por **WebView**
-— ou seja, o "streaming" é o próprio site rodando dentro do navegador embutido,
-não uma API de links. Reproduzir isso no backend significaria:
-1. reimplementar o *device login* (assinatura própria, muda por versão); e
-2. executar o conteúdo como o WebView faria — o que o backend não faz.
+**O que não fechou.** A tentativa de assinar `/api/public/init` com a regra e a
+chave acima devolveu `system err-or` nos quatro endpoints testados: **essa
+chave é do SDK de anúncio (`zm`, `biggogo`), não da API de conteúdo**. O
+interceptor/assinatura da API de conteúdo está num DEX cujo chamador (`pb.n`) é
+ofuscado e não foi localizado sem descompilar o pacote inteiro.
 
-**O que fecharia a ponta:** um descompilador (`jadx`) para ler a montagem do
-`device/login` e dos headers — ou captura de tráfego com o aparelho
-(`mitmproxy`), que esbarra em *certificate pinning*. Nenhum dos dois foi feito:
-exigem ferramenta nova no ambiente e o retorno é frágil (quebra a cada versão do
-app), pelo mesmo motivo já registrado para o `abyssplayer` (cifra proprietária).
+**Custo medido:** 4 DEX descompilados um a um, cada um ~1-2 min com 400 MB de
+heap; o ambiente ficou no limite de RAM em todos (o editor do autor chegou a
+fechar). Descompilar os 13 exigiria uma máquina com bem mais folga.
 
-**Decisão:** não integrar. O passo zero segue com VOD (`vizer.love`) e o
-[`ResolvedorFshd`](../backend/app/Services/Torrents/ResolvedorFshd.php:1).
 
 ## O `vizer.love` / `fshd.link` resolve o título, mas o `abyssplayer` cifra a mídia
 
