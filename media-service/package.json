@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node --test test/",
+    "test": "MEDIA_TORRENT_PORT=51414 node --test --test-force-exit --test-concurrency=1 test/",
     "postinstall": "patch-package"
   },
   "dependencies": {

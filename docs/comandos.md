@@ -356,15 +356,13 @@ docker compose exec frontend npm run preview
 # Acompanhar os logs do serviço de mídia
 docker compose logs -f media-service
 
-# Rodar os testes do serviço
+# Rodar os testes do serviço. O script `npm test` já isola o que precisa:
+# `sessoes.js` cria o cliente WebTorrent **na importação** e o serviço em
+# execução ocupa a porta dele — por isso o script sobe com `MEDIA_TORRENT_PORT`
+# própria (51414), `--test-force-exit` (o cliente mantém o event loop vivo) e
+# `--test-concurrency=1` (um arquivo por vez, sem disputar a porta). Sem esse
+# isolamento, os arquivos que importam `sessoes.js` morrem com `EADDRINUSE`.
 docker compose exec media-service npm test
-
-# Com o serviço no ar os testes precisam de porta própria: `sessoes.js` cria o
-# cliente WebTorrent já na importação, e o serviço em execução ocupa a
-# `MEDIA_TORRENT_PORT` (51413) — sem isolar, o arquivo morre com `EADDRINUSE`.
-# O cliente também mantém o event loop vivo, daí o `--test-force-exit`.
-docker compose exec media-service sh -lc \
-  'MEDIA_TORRENT_PORT=51414 node --test --test-force-exit --test-concurrency=1 test/'
 
 # O serviço já sobe sob o supervisor (reinicia sozinho em 2s se cair). Para
 # recarregar depois de editar o código do media-service:
