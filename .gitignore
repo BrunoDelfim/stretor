@@ -89,6 +89,14 @@ backend/storage/framework/.migrations-done
 # Documentos de planejamento/arquitetura ficam fora do versionamento.
 plans/
 
+# --- Artefatos de análise local ---
+# Pacotes de terceiros baixados para estudo (APK/XAPK) e extrações. Nunca vão
+# para o repositório: peso, natureza do conteúdo e risco de exposição.
+lumigo/
+*.apk
+*.xapk
+*.dex
+
 # --- Outros ---
 *.cache
 .cache/

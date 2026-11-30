@@ -2900,7 +2900,7 @@ A cascata de torrents resolve bem o conteúdo com seeders, mas falha justamente
 onde o acervo PT-BR é mais frágil: lançamentos antigos, novelas, filmes de
 catálogo. Nesses casos o torrent morreu e nenhuma quantidade de termos de busca
 o ressuscita. O **stream direto** cobre esse cenário — o equivalente ao
-comportamento de apps como Lumigo/Stremio, que buscam um link de vídeo pronto
+comportamento de apps de streaming que buscam um link de vídeo pronto
 (MP4 ou HLS) em vez de uma malha P2P.
 
 Hoje ele é um **método de indexação**, mas não é mais o primeiro a ser

@@ -5,6 +5,46 @@ permite reproduzir, que ainda não tem correção fechada. Não é o diário de 
 (esse é [`plans/`](../plans/), que guarda o "porquê" das decisões já tomadas) —
 aqui só entra o que ainda precisa de ação.
 
+## A análise de um app de terceiro (Android) — reconhecimento feito, sem API de conteúdo
+
+**Observado em 2026-11-30.** Analisamos um aplicativo Android de streaming (não
+citado no código do projeto, por decisão do próprio autor) que se apresenta como
+navegador e executa catálogo próprio. O objetivo era descobrir se a API dele
+poderia alimentar o passo zero do stream direto.
+
+**Método (sem instalar ferramentas no projeto):** o pacote `.xapk` foi aberto com
+`unzip`; o APK base extraído; e os 13 `classes*.dex` varridos com `strings`. O
+pacote **não** entra no versionamento — o `.gitignore` cobre a pasta local da
+análise e as extensões `*.apk`, `*.xapk` e `*.dex`.
+
+**O que a análise revelou:**
+
+| Achado | Detalhe |
+|---|---|
+| Navegador embutido | **359** ocorrências de `WebViewClient`/`evaluateJavascript`/`shouldOverrideUrlLoading` — o "modo streaming" roda sobre WebView |
+| Base da API própria | `https://lumibrowser.vd7au6.com/` (CloudFront), com espelho `lumibrowser.z8y2.com` |
+| Rotas achadas | `device/login`, `device/login_status`, `api/public/upgrade` |
+| Respostas hoje | raiz devolve `error1`; `/api/public/upgrade` devolve `system err-or` — **falta o cabeçalho de autenticação de dispositivo** |
+| Ruído | 12 dos 13 DEX são SDK de anúncio (AppLovin, Moloco, Pangle/TikTok, Unity, Vungle, IronSource, ByteDance, Fyber) |
+| Domínios de telemetria de SDK | `x.everestop.io`, `x.thecatmachine.com`, `x.blueduckredapple.com` — **não** são API de conteúdo |
+| `dg10.tv` | hardcoded como `http://`, **não responde** hoje |
+
+**Conclusão.** O app **não expõe um catálogo consultável sem autenticação**: a API
+exige um *device login* (token de aparelho), e o conteúdo é exibido por **WebView**
+— ou seja, o "streaming" é o próprio site rodando dentro do navegador embutido,
+não uma API de links. Reproduzir isso no backend significaria:
+1. reimplementar o *device login* (assinatura própria, muda por versão); e
+2. executar o conteúdo como o WebView faria — o que o backend não faz.
+
+**O que fecharia a ponta:** um descompilador (`jadx`) para ler a montagem do
+`device/login` e dos headers — ou captura de tráfego com o aparelho
+(`mitmproxy`), que esbarra em *certificate pinning*. Nenhum dos dois foi feito:
+exigem ferramenta nova no ambiente e o retorno é frágil (quebra a cada versão do
+app), pelo mesmo motivo já registrado para o `abyssplayer` (cifra proprietária).
+
+**Decisão:** não integrar. O passo zero segue com VOD (`vizer.love`) e o
+[`ResolvedorFshd`](../backend/app/Services/Torrents/ResolvedorFshd.php:1).
+
 ## O `vizer.love` / `fshd.link` resolve o título, mas o `abyssplayer` cifra a mídia
 
 **Observado em 2026-11-30, com "Obsessão" (TMDB 1339713).** O `vizer.autos` (a
