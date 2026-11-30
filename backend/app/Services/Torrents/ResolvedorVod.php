@@ -54,6 +54,7 @@ class ResolvedorVod
      * @var array<int, string>
      */
     private const HOSTS_PADRAO = [
+        'https://vizer.love',
         'https://vizer.autos',
     ];
 

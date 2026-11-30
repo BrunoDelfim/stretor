@@ -5,6 +5,103 @@ permite reproduzir, que ainda não tem correção fechada. Não é o diário de 
 (esse é [`plans/`](../plans/), que guarda o "porquê" das decisões já tomadas) —
 aqui só entra o que ainda precisa de ação.
 
+## O `vizer.love` / `fshd.link` resolve o título, mas o `abyssplayer` cifra a mídia
+
+**Observado em 2026-11-30, com "Obsessão" (TMDB 1339713).** O `vizer.autos` (a
+única fonte do passo zero, em [`ResolvedorVod`](../backend/app/Services/Torrents/ResolvedorVod.php:1))
+está **morto** — `Could not resolve host`. O espelho vivo é **`vizer.love`**, e
+ele resolve o título: a ficha manda para o player `fshd.link`. A cadeia inteira
+foi mapeada e é reproduzível:
+
+```
+1. GET  https://fshd.link/filme/{tmdbId}
+        → CONTENT_INFO=31613, CONTENT_TYPE=1
+          e os servidores por idioma (data-lang="1" = dublado, "2" = legendado)
+          → dublado: video_id 250728; legendado: video_id 250725
+2. POST https://fshd.link/api/players
+        {content_info, content_type, video_id} → { video_url }
+3. GET  {video_url}
+        → redireciona para https://abyssplayer.com/{slug}
+          com ?lang=Português (PT-BR) (+ inglês e espanhol)
+```
+
+**Até aqui funciona e o idioma é PT-BR** (dublado e legendado). O
+[`ResolvedorFshd`](../backend/app/Services/Torrents/ResolvedorFshd.php:1) já
+percorre esses dois degraus e devolve a URL do abyss.
+
+**O que trava.** O `abyssplayer.com` não entrega arquivo: ele publica uma
+configuração em base64 cujo campo `media` é **binário cifrado (AES)**, e o
+`lite.bundle.js` do JWPlayer o decifra em runtime. A URL é um iframe de player,
+não um `.mp4`/`.m3u8`. Por isso o resolvedor **devolve `null` quando o destino
+não é arquivo** — oferecer o iframe ao player entregaria uma sessão que morre no
+`ffprobe`, o mesmo tipo de fonte quebrada que o projeto recusa cadastrar.
+
+Medido para reproduzir (não muda a conclusão, só documenta o custo):
+`/player/list`, `/api/source/{slug}` não existem (404); o FlareSolverr carrega a
+página mas é desviado para a home; o `curl` direto recebe o player certo, e o
+`media` decodificado do base64 é binário ilegível sem a chave do bundle.
+
+**O que fecharia a ponta:**
+- uma URL de `.mp4`/`.m3u8` obtida de um cliente com JS (o `ResolvedorFshd` já
+  está pronto para aceitá-la: basta o destino passar em `ehArquivo()`); ou
+- a receita do cipher do `abyssplayer` (chave + formato do `media`), que entra
+  como cadeia conhecida no [`ResolvedorEmbed`](../backend/app/Services/Torrents/ResolvedorEmbed.php:1).
+
+**Enquanto não houver isso, a fonte do `fshd` fica desligada por honestidade** —
+preferir "sem fonte" a "fonte que falha no player". Configurável por
+`TORRENTS_STREAM_DIRETO_RESOLVER_FSHD` e `TORRENTS_STREAM_DIRETO_FSHD_HOST`.
+
+## A página certa servia o filme errado — resolvido na data de publicação (JSON-LD)
+
+**Observado em 2026-11-30, com "Obsessão" (TMDB 1339713, 2026).** Ao abrir o
+filme, o player tocou **outra obra** — um filme francês de uma casa de campo na
+França, irreconhecível. O payload da busca estava correto (`filme_id: 1339713`,
+`titulo: "Obsessão"`, `ano: 2026`), e a fonte entregue era do Tokyvideo
+(`cdnst80.tokyvideo.com/.../733293`).
+
+**Diagnóstico (com o vídeo na mão).** A página `tokyvideo.com/br/video/733293`
+tem `<title>` e `name` **"Obsessão"** — por isso passou na relevância da página.
+Mas os frames extraídos do MP4 mostram **outro filme**, e o JSON-LD da própria
+página denuncia:
+
+```
+name:       "Obsessão"
+uploadDate: "2025-05-28"        ← filme de 2026 publicado em 2025 = impossível
+duration:   "P0DT1H39M56S"      ← 5.996 s, contra 6.540 s do TMDB
+description:"Ao herdar uma casa de campo em ruínas na França…"
+```
+
+Era um **filme francês homônimo**. O vídeo estava no **mesmo site** da página,
+então a isenção de [`videoRelevanteParaAlgum()`](../backend/app/Services/Torrents/RelevanciaTitulo.php:1)
+o aprovava sem olhar o conteúdo — a brecha que este caso fechou.
+
+**Correção.** A **data de publicação** passa a valer: se o JSON-LD declara
+`uploadDate`/`datePublished` **anterior ao ano do título**, a página é
+descartada. A regra mora em [`paginaPublicadaNoAno()`](../backend/app/Services/Torrents/RelevanciaTitulo.php:1)
+e roda em [`ProvedorStreamDireto`](../backend/app/Services/Torrents/ProvedorStreamDireto.php:1)
+logo depois da relevância da página, antes de abrir o player.
+
+A **régua é o dia**, não o ano: a data de publicação do vídeo é comparada com
+a **data de estreia mais antiga** do título no TMDB (o menor `release_date` entre
+países e tipos, que é a primeira exibição — não o lançamento comercial). Um
+upload de `2025-05-28` num filme cuja estreia foi `2025-09-06` é anterior à
+existência do filme e é recusado; um upload do mesmo dia ou depois passa. A
+tolerância é **zero**: um dia antes da estreia já é outro filme. Quando o catálogo
+não traz a data completa, a régua cai no **ano** — o vídeo pode ter sido publicado
+em qualquer mês daquele ano.
+
+A postura continua **tímida**: página sem JSON-LD ou sem data legível **não** é
+condenada. Validado ao vivo com a página real do Tokyvideo (recusa para 2026,
+aceita para 2025) e travado por cinco casos em
+[`RelevanciaTituloTest`](../backend/tests/Unit/RelevanciaTituloTest.php:1).
+
+**O que continua em aberto:** a regra depende de o site publicar JSON-LD com
+data. Um site que sirva o filme errado **sem** JSON-LD ainda passa — não há como
+provar a divergência sem analisar o vídeo em si (amostragem de frames e
+comparação visual ficam fora do escopo por custo e fragilidade). A **duração**
+foi deliberadamente deixada de fora: varia com corte e edição, e recusar por ela
+derrubaria fontes boas.
+
 ## O `403` com cara de playlist aprovava fonte morta — resolvido no corpo vence o `Content-Type`
 
 **Observado em 2026-11-30, com "Cara-de-Barro" (TMDB 1400940).** O catálogo por id

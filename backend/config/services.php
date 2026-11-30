@@ -686,6 +686,13 @@ return [
         'stream_direto_vod_hosts' => $lista(env('TORRENTS_STREAM_DIRETO_VOD_HOSTS'), []),
 
         /*
+         * Fonte direta pelo `fshd.link` (terceira fonte do passo zero). O host é
+         * configurável porque o domínio gira com frequência.
+         */
+        'stream_direto_resolver_fshd' => (bool) env('TORRENTS_STREAM_DIRETO_RESOLVER_FSHD', true),
+        'stream_direto_fshd_host' => env('TORRENTS_STREAM_DIRETO_FSHD_HOST', 'https://fshd.link'),
+
+        /*
          * Catálogo de embeds endereçável pelo id do TMDB (segunda fonte do
          * passo zero).
          *
