@@ -735,6 +735,11 @@ class TmdbService
             // Filmes usam `release_date`; séries usam `first_air_date`. Sem o
             // fallback, toda série apareceria sem ano na Home.
             'ano' => $this->extrairAno($filme['release_date'] ?? $filme['first_air_date'] ?? null),
+            // A data mais antiga de exibição conhecida, como `AAAA-MM-DD`.
+            // Serve à validação de conteúdo da fonte direta: um vídeo publicado
+            // antes desta data não pode ser o filme. O `ano` sozinho é grosseiro
+            // demais — não distingue um upload de maio de um título de dezembro.
+            'estreia' => $this->extrairEstreia($filme, $releaseDates),
             'duracao' => $this->formatarDuracao($filme['runtime'] ?? null),
             'elenco' => $this->extrairElenco($filme['credits'] ?? null),
             'trailer' => $this->extrairTrailer($filme['videos'] ?? null),
@@ -867,6 +872,48 @@ class TmdbService
         }
 
         return MensagensFilme::NAO_CLASSIFICADA;
+    }
+
+    /**
+     * A data de exibição mais antiga conhecida do título, como `AAAA-MM-DD`.
+     *
+     * O `release_dates` lista as datas por país e por tipo (estreia, cinema,
+     * digital, TV). A **menor** delas é a estreia em qualquer lugar do mundo — e
+     * é ela que serve de piso para a validação de conteúdo: um vídeo publicado
+     * antes da primeira exibição não pode ser o filme. Usar a data de
+     * lançamento principal (`release_date`) recusaria cópias legítimas de uma
+     * estreia em festival meses antes do lançamento comercial.
+     *
+     * Devolve `null` quando nenhuma fonte traz uma data completa: nesse caso a
+     * validação cai no `ano`, com a tolerância de antes.
+     */
+    private function extrairEstreia(array $filme, ?array $releaseDates): ?string
+    {
+        $datas = [];
+
+        foreach (($releaseDates['results'] ?? []) as $pais) {
+            foreach (($pais['release_dates'] ?? []) as $data) {
+                $valor = trim((string) ($data['release_date'] ?? ''));
+
+                if (preg_match('/^\d{4}-\d{2}-\d{2}/', $valor)) {
+                    $datas[] = substr($valor, 0, 10);
+                }
+            }
+        }
+
+        $principal = trim((string) ($filme['release_date'] ?? $filme['first_air_date'] ?? ''));
+
+        if (preg_match('/^\d{4}-\d{2}-\d{2}/', $principal)) {
+            $datas[] = substr($principal, 0, 10);
+        }
+
+        if ($datas === []) {
+            return null;
+        }
+
+        sort($datas);
+
+        return $datas[0];
     }
 
     private function extrairAno(?string $data): ?int

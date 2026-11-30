@@ -4,6 +4,7 @@ namespace App\Services\Torrents;
 
 use App\Contracts\ProvedorTorrents;
 use App\Enums\IdiomaFonte;
+use App\Services\TmdbService;
 use App\Support\FiltroConteudoAdulto;
 use App\Support\IndiciosPtBr;
 use App\Support\PlataformasPagas;
@@ -93,7 +94,47 @@ class ProvedorStreamDireto implements ProvedorTorrents
         private readonly ResolvedorEmbed $resolvedor,
         private readonly ResolvedorVod $vod,
         private readonly ResolvedorPlayerflix $playerflix,
+        private readonly ResolvedorFshd $fshd,
+        private readonly TmdbService $tmdb,
     ) {
+    }
+
+    /**
+     * Data de estreia do título em busca (`AAAA-MM-DD`), resolvida uma vez por
+     * busca. Serve à validação de conteúdo: um vídeo publicado antes da estreia
+     * não pode ser o filme. Fica em `null` quando não há `tmdbId` ou quando o
+     * catálogo não traz a data completa — e aí a régua cai no ano.
+     */
+    private ?string $estreiaDoTitulo = null;
+
+    /**
+     * Resolve a estreia do título pelo `tmdbId`, sem gastar rede nova.
+     *
+     * O `detalhes()` do catálogo é cacheado e o `TorrentController` já o chama
+     * para montar a ficha, então na prática esta leitura vem do cache. Qualquer
+     * falha do catálogo devolve `null` — a validação por data fica desligada, e
+     * a página não é condenada por uma ausência que não é dela.
+     */
+    private function resolverEstreia(?string $tmdbId): ?string
+    {
+        $id = trim((string) $tmdbId);
+
+        if ($id === '' || ! ctype_digit($id)) {
+            return null;
+        }
+
+        try {
+            $estreia = $this->tmdb->detalhes((int) $id)['estreia'] ?? null;
+        } catch (\Throwable $excecao) {
+            Log::debug('Stream direto: estreia indisponível no catálogo.', [
+                'tmdb_id' => $id,
+                'erro' => $excecao->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        return is_string($estreia) && $estreia !== '' ? $estreia : null;
     }
 
     public function identificador(): string
@@ -201,6 +242,11 @@ class ProvedorStreamDireto implements ProvedorTorrents
             return [];
         }
 
+        // A estreia do título, resolvida uma vez por busca pelo `tmdbId` (o
+        // `detalhes()` é cacheado). Serve à validação de conteúdo da página:
+        // um vídeo publicado antes da estreia não pode ser o filme.
+        $this->estreiaDoTitulo = $this->resolverEstreia($tmdbId);
+
         Log::debug('Stream direto: iniciando busca.', [
             'titulo' => $titulo,
             'alternativos' => $alternativos,
@@ -263,6 +309,10 @@ class ProvedorStreamDireto implements ProvedorTorrents
             $peloId = $this->playerflix->resolver($tmdbId, $temporada, $episodio, $tetoConsulta);
         }
 
+        if ($peloId === null) {
+            $peloId = $this->fshd->resolver($tmdbId, $temporada, $episodio, $tetoConsulta);
+        }
+
         if ($peloId !== null) {
             Log::debug('Stream direto: fonte resolvida pelo id do TMDB.', [
                 'tmdb_id' => $tmdbId,
@@ -317,6 +367,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
                 $fontes,
                 $tetoFontes,
                 $tetoConsulta,
+                $ano,
             );
 
             if ($parar) {
@@ -354,6 +405,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
                     $fontes,
                     $tetoFontes,
                     $tetoConsulta,
+                    $ano,
                 )) {
                     break;
                 }
@@ -584,6 +636,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
         array &$fontes,
         int $tetoFontes,
         int $tetoConsulta,
+        ?int $ano = null,
     ): bool {
         $titulo = $titulos[0] ?? '';
 
@@ -614,7 +667,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
 
             $paginasVisitadas[$pagina] = true;
 
-            $novas = $this->rasparPagina($pagina, $titulos, $temporada, $episodio);
+            $novas = $this->rasparPagina($pagina, $titulos, $temporada, $episodio, $ano);
 
             /*
              * O crivo de idioma roda na busca, e não só na montagem final: só a
@@ -671,7 +724,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
      *
      * @return array<int, array<string, mixed>>
      */
-    private function rasparPagina(string $pagina, array $titulos, ?int $temporada = null, ?int $episodio = null): array
+    private function rasparPagina(string $pagina, array $titulos, ?int $temporada = null, ?int $episodio = null, ?int $ano = null): array
     {
         $titulo = $titulos[0] ?? '';
 
@@ -793,6 +846,27 @@ class ProvedorStreamDireto implements ProvedorTorrents
         }
 
         /*
+         * A data de publicação fecha a brecha do mesmo-site.
+         *
+         * A página pode estar certa no nome e servir o **filme errado**: o
+         * Tokyvideo publicou um "Obsessão" francês de 2025 na ficha do
+         * "Obsessão" de 2026, e o vídeo vinha do mesmo site da página — então a
+         * isenção de relevância do vídeo o aprovava. O JSON-LD do site declara
+         * `uploadDate`, e um filme não pode ter sido publicado antes de existir.
+         * A folga cobre só o lançamento de festival (fim do ano anterior); sem
+         * JSON-LD, a página segue (postura tímida).
+         */
+        if (! $this->paginaPublicadaAntesDe($corpo, $this->estreiaDoTitulo, $ano)) {
+            Log::debug('Stream direto: página publicada antes do ano do título descartada.', [
+                'pagina' => $pagina,
+                'titulo_pagina' => $tituloPagina,
+                'ano_titulo' => $ano,
+            ]);
+
+            return [];
+        }
+
+        /*
          * A prova de mídia é o critério de aceitação. Antes de gastar a extração
          * completa, a página precisa provar que tem player: um arquivo de vídeo
          * ou um iframe de embed conhecido. É o que substitui a lista fixa de
@@ -838,7 +912,7 @@ class ProvedorStreamDireto implements ProvedorTorrents
                         'episodio' => $linkEpisodio,
                     ]);
 
-                    return $this->rasparPagina($linkEpisodio, $titulos, $temporada, $episodio);
+                    return $this->rasparPagina($linkEpisodio, $titulos, $temporada, $episodio, $ano);
                 }
 
                 Log::debug('Stream direto: página sem prova de mídia descartada.', ['pagina' => $pagina]);

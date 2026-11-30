@@ -214,6 +214,129 @@ trait RelevanciaTitulo
     }
 
     /**
+     * Diz se a página foi publicada **depois** da estreia do título.
+     *
+     * O critério é a **data de publicação** que o site declara no JSON-LD
+     * (`uploadDate` ou `datePublished`) comparada com a data de estreia do
+     * filme. Ele existe porque a página pode estar correta no nome e servir o
+     * **filme errado**: o Tokyvideo publicou um "Obsessão" francês de 2025 na
+     * ficha do "Obsessão" de 2026, e o arquivo vem do mesmo site da página —
+     * a isenção de [`videoRelevanteParaAlgum()`] o aprovava sem olhar o
+     * conteúdo.
+     *
+     * A comparação é **por dia**, não por ano: um vídeo publicado em
+     * `2025-05-28` não pode ser um filme que estreou em `2025-09-21`. O ano
+     * sozinho era grosseiro — um upload de maio e um título de dezembro caíam
+     * no mesmo balde, e a tolerância de "um ano" aprovava justamente o caso que
+     * a regra existe para pegar.
+     *
+     * Quando o catálogo não traz a data completa (comum em título antigo ou sem
+     * `release_dates`), a régua cai no **ano** da estreia, como antes.
+     *
+     * A postura é **tímida**, como o resto das checagens de relevância: sem
+     * JSON-LD, sem data legível ou sem nenhuma referência do título, devolve
+     * `true` — não se condena o que não se pode provar.
+     *
+     * @param  string  $html  Corpo da página já baixado.
+     * @param  string|null  $estreia  Data de estreia do título (`AAAA-MM-DD`).
+     * @param  int|null  $ano  Ano do título, usado quando falta a data de estreia.
+     */
+    public function paginaPublicadaAntesDe(string $html, ?string $estreia, ?int $ano = null): bool
+    {
+        if ($html === '') {
+            return true;
+        }
+
+        $publicacao = $this->dataDePublicacaoDoJsonLd($html);
+
+        if ($publicacao === null) {
+            return true;
+        }
+
+        $estreiaNormalizada = $this->dataNormalizada($estreia);
+
+        /*
+         * Data de estreia completa: a régua é o **dia**. Comparar strings
+         * `AAAA-MM-DD` já ordena cronologicamente, então basta o `<=`. A
+         * comparação é frouxa de propósito — publicação **no mesmo dia** da
+         * estreia ainda pode ser o filme; só o que vem antes dele é impossível.
+         */
+        if ($estreiaNormalizada !== null) {
+            return $publicacao >= $estreiaNormalizada;
+        }
+
+        /*
+         * Sem data completa, cai no ano da estreia: o vídeo pode ter sido
+         * publicado em qualquer mês daquele ano. Sem ano, não há como provar
+         * nada — e não se condena.
+         */
+        if ($ano === null || $ano <= 0) {
+            return true;
+        }
+
+        return (int) substr($publicacao, 0, 4) >= $ano;
+    }
+
+    /** Normaliza uma data `AAAA-MM-DD` (ou vazia/inválida) para comparação. */
+    private function dataNormalizada(?string $data): ?string
+    {
+        $data = trim((string) $data);
+
+        if (! preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $data, $casamento)) {
+            return null;
+        }
+
+        return $casamento[1].'-'.$casamento[2].'-'.$casamento[3];
+    }
+
+    /**
+     * Extrai a data de publicação do JSON-LD da página, se houver.
+     *
+     * O Tokyvideo (e boa parte dos players) publica um `VideoObject` com
+     * `uploadDate` em ISO-8601 (`2025-05-28`). O `datePublished` é o nome que o
+     * schema.org usa para o mesmo dado em outros sites, e é aceito como
+     * alternativa. Devolve a data no formato `AAAA-MM-DD`, ou `null` quando não
+     * há JSON-LD, quando ele não é decodificável ou quando não traz nenhuma das
+     * duas chaves.
+     */
+    private function dataDePublicacaoDoJsonLd(string $html): ?string
+    {
+        if (! preg_match_all('#<script[^>]*application/ld\+json[^>]*>(.*?)</script>#is', $html, $blocos)) {
+            return null;
+        }
+
+        foreach ($blocos[1] as $bruto) {
+            $dados = json_decode(trim($bruto), true);
+
+            if (! is_array($dados)) {
+                continue;
+            }
+
+            $objetos = array_key_exists(0, $dados) ? $dados : [$dados];
+
+            foreach ($objetos as $objeto) {
+                if (! is_array($objeto)) {
+                    continue;
+                }
+
+                foreach (['uploadDate', 'datePublished'] as $chave) {
+                    $valor = $objeto[$chave] ?? null;
+
+                    if (! is_string($valor) || trim($valor) === '') {
+                        continue;
+                    }
+
+                    if (preg_match('/^(\d{4})-\d{2}-\d{2}/', trim($valor), $casamento)) {
+                        return $casamento[1].substr(trim($valor), 4, 6);
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * A lista de títulos sem vazios e sem repetição, preservando a ordem.
      *
      * @param  array<int, string>  $titulos

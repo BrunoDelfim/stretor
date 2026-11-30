@@ -431,4 +431,75 @@ class RelevanciaTituloTest extends TestCase
         $this->assertSame(0, $peso['extras']);
         $this->assertFalse($peso['desambigua']);
     }
+
+    /**
+     * O caso real, agora por dia: upload anterior à estreia é recusado.
+     *
+     * O Tokyvideo publicou o "Obsessão" francês (JSON-LD `uploadDate:
+     * 2025-05-28`) na ficha do "Obsessão" de 2026, cuja estreia mais antiga é
+     * `2025-09-21`. O vídeo é anterior à existência do filme — quatro meses
+     * antes, e a regra por dia pega exatamente isso.
+     */
+    public function test_upload_anterior_a_estreia_e_recusado_por_dia(): void
+    {
+        $html = '<script type="application/ld+json">'
+            .json_encode([['@type' => 'VideoObject', 'name' => 'Obsessão', 'uploadDate' => '2025-05-28']])
+            .'</script>';
+
+        $this->assertFalse($this->invocar('paginaPublicadaAntesDe', $html, '2025-09-21', 2026));
+    }
+
+    /** Upload depois da estreia, no mesmo ano, é aceito — a régua é o dia. */
+    public function test_upload_posterior_a_estreia_e_aceito(): void
+    {
+        $html = '<script type="application/ld+json">'
+            .json_encode(['uploadDate' => '2025-10-01'])
+            .'</script>';
+
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', $html, '2025-09-21', 2026));
+    }
+
+    /** A tolerância é zero: um dia antes da estreia já é outro filme. */
+    public function test_um_dia_antes_da_estreia_ja_e_recusado(): void
+    {
+        $antes = '<script type="application/ld+json">'.json_encode(['uploadDate' => '2026-05-13']).'</script>';
+        $noDia = '<script type="application/ld+json">'.json_encode(['uploadDate' => '2026-05-14']).'</script>';
+
+        $this->assertFalse($this->invocar('paginaPublicadaAntesDe', $antes, '2026-05-14', 2026));
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', $noDia, '2026-05-14', 2026));
+    }
+
+    /** Sem data completa de estreia, a régua cai no ano. */
+    public function test_sem_data_de_estreia_cai_no_ano(): void
+    {
+        $html = '<script type="application/ld+json">'.json_encode(['uploadDate' => '2024-06-01']).'</script>';
+
+        $this->assertFalse($this->invocar('paginaPublicadaAntesDe', $html, null, 2026));
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', $html, null, 2024));
+    }
+
+    /** Sem data no JSON-LD não se condena: é a postura tímida das sondas. */
+    public function test_pagina_sem_data_de_publicacao_nao_e_condenada(): void
+    {
+        $html = '<script type="application/ld+json">'.json_encode(['@type' => 'VideoObject', 'name' => 'X']).'</script>';
+
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', $html, '2026-01-01', 2026));
+    }
+
+    /** Página sem JSON-LD, ou sem referência alguma do título, não é condenada. */
+    public function test_sem_json_ld_ou_sem_referencia_nao_condena(): void
+    {
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', '<html><body>nada</body></html>', '2026-01-01', 2026));
+        $this->assertTrue($this->invocar('paginaPublicadaAntesDe', '<script type="application/ld+json">{"uploadDate":"2001-01-01"}</script>', null, null));
+    }
+
+    /** O JSON-LD pode vir em lista (`[{...}]`) ou objeto solto: os dois contam. */
+    public function test_data_e_lida_tanto_em_lista_quanto_em_objeto(): void
+    {
+        $lista = '<script type="application/ld+json">'.json_encode([['uploadDate' => '2019-03-10']]).'</script>';
+        $objeto = '<script type="application/ld+json">'.json_encode(['uploadDate' => '2019-03-10']).'</script>';
+
+        $this->assertFalse($this->invocar('paginaPublicadaAntesDe', $lista, '2019-06-01', 2019));
+        $this->assertFalse($this->invocar('paginaPublicadaAntesDe', $objeto, '2019-06-01', 2019));
+    }
 }
